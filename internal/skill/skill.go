@@ -14,9 +14,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
-
-	"go.jetify.com/devbox/internal/build"
+	"regexp"
+	"strconv"
 )
 
 // Name is the skill's name. Agent Skills requires it to match the name of the
@@ -27,12 +26,37 @@ const Name = "devbox"
 // update or remove it without clobbering a file the user wrote themselves.
 const managedMarker = "managed-by: devbox"
 
-//go:embed SKILL.md
-var skillTemplate string
+// Version is the version of the embedded SKILL.md. Bump it (and the
+// metadata.version field in SKILL.md) whenever the skill's text changes, so
+// that devbox can tell outdated installs apart from newer ones. It's
+// independent of the devbox version so that a devbox release that doesn't
+// touch the skill doesn't change committed copies of it.
+const Version = 1
 
-// Content returns the SKILL.md contents for this version of devbox.
+//go:embed SKILL.md
+var content string
+
+// Content returns the SKILL.md contents.
 func Content() string {
-	return strings.ReplaceAll(skillTemplate, "{{DEVBOX_VERSION}}", build.Version)
+	return content
+}
+
+// versionRegex matches the metadata.version field in SKILL.md frontmatter.
+var versionRegex = regexp.MustCompile(`(?m)^\s+version:\s*"?(\d+)"?\s*$`)
+
+// parseVersion returns the skill version recorded in a SKILL.md, or 0 if it
+// has none (skills written before versioning was added).
+func parseVersion(b []byte) int {
+	frontmatter, _, _ := bytes.Cut(bytes.TrimPrefix(b, []byte("---\n")), []byte("\n---"))
+	m := versionRegex.FindSubmatch(frontmatter)
+	if m == nil {
+		return 0
+	}
+	v, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		return 0
+	}
+	return v
 }
 
 // Scope is where a skill gets installed.
@@ -92,6 +116,9 @@ const (
 	StatusNotFound  Status = "not found"
 	// StatusSkipped means a SKILL.md that devbox didn't write already exists.
 	StatusSkipped Status = "skipped"
+	// StatusNewer means the installed skill came from a newer devbox, so it
+	// wasn't downgraded.
+	StatusNewer Status = "newer"
 )
 
 // Result describes what happened to one SKILL.md.
@@ -101,32 +128,17 @@ type Result struct {
 }
 
 // Install writes the devbox SKILL.md into each skills directory for scope.
-// A SKILL.md that devbox wrote earlier is updated in place. One that devbox
-// didn't write is left alone unless force is true.
+// A SKILL.md that devbox wrote earlier is updated in place, unless it has a
+// newer skill version. One that devbox didn't write is left alone. force
+// overrides both.
 func Install(scope Scope, root string, force bool) ([]Result, error) {
-	dirs, err := Dirs(scope, root)
+	paths, err := skillPaths(scope, root)
 	if err != nil {
 		return nil, err
 	}
 	content := []byte(Content())
 	results := []Result{}
-	seen := map[string]bool{}
-	for _, dir := range dirs {
-		path := filepath.Join(dir, Name, "SKILL.md")
-		// Projects often symlink .claude/skills to .agents/skills (this repo
-		// does). Don't report the same file twice.
-		if key := resolve(path); seen[key] {
-			continue
-		} else {
-			seen[key] = true
-		}
-
-		if scope == ScopeProject {
-			if err := checkInside(root, path); err != nil {
-				return results, err
-			}
-		}
-
+	for _, path := range paths {
 		status := StatusCreated
 		existing, err := readRegularFile(path)
 		switch {
@@ -135,6 +147,9 @@ func Install(scope Scope, root string, force bool) ([]Result, error) {
 			continue
 		case (err == nil && !isManaged(existing) || errors.Is(err, errSymlink)) && !force:
 			results = append(results, Result{path, StatusSkipped})
+			continue
+		case err == nil && parseVersion(existing) > Version && !force:
+			results = append(results, Result{path, StatusNewer})
 			continue
 		case err == nil || errors.Is(err, errSymlink):
 			status = StatusUpdated
@@ -156,26 +171,13 @@ func Install(scope Scope, root string, force bool) ([]Result, error) {
 // Uninstall removes the devbox SKILL.md from each skills directory for scope.
 // It only removes files devbox wrote, unless force is true.
 func Uninstall(scope Scope, root string, force bool) ([]Result, error) {
-	dirs, err := Dirs(scope, root)
+	paths, err := skillPaths(scope, root)
 	if err != nil {
 		return nil, err
 	}
 	results := []Result{}
-	seen := map[string]bool{}
-	for _, dir := range dirs {
-		skillDir := filepath.Join(dir, Name)
-		path := filepath.Join(skillDir, "SKILL.md")
-		if key := resolve(path); seen[key] {
-			continue
-		} else {
-			seen[key] = true
-		}
-
-		if scope == ScopeProject {
-			if err := checkInside(root, path); err != nil {
-				return results, err
-			}
-		}
+	for _, path := range paths {
+		skillDir := filepath.Dir(path)
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 			results = append(results, Result{path, StatusNotFound})
 			continue
@@ -201,20 +203,86 @@ func Uninstall(scope Scope, root string, force bool) ([]Result, error) {
 	return results, nil
 }
 
-// IsInstalled reports whether a devbox-managed SKILL.md exists in every
-// skills directory for scope.
-func IsInstalled(scope Scope, root string) bool {
+// State describes an installed SKILL.md relative to this devbox's skill.
+type State string
+
+const (
+	StateMissing   State = "missing"
+	StateCurrent   State = "current"
+	StateOutdated  State = "outdated"
+	StateNewer     State = "newer"
+	StateUnmanaged State = "unmanaged"
+)
+
+// Installed describes one SKILL.md location for a scope.
+type Installed struct {
+	Path    string
+	State   State
+	Version int // 0 when missing, unmanaged, or written before versioning
+}
+
+// Check reports the state of the devbox SKILL.md in each skills directory for
+// scope without changing anything.
+func Check(scope Scope, root string) ([]Installed, error) {
+	paths, err := skillPaths(scope, root)
+	if err != nil {
+		return nil, err
+	}
+	installed := make([]Installed, 0, len(paths))
+	for _, path := range paths {
+		existing, err := readRegularFile(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			installed = append(installed, Installed{Path: path, State: StateMissing})
+			continue
+		case errors.Is(err, errSymlink):
+			installed = append(installed, Installed{Path: path, State: StateUnmanaged})
+			continue
+		case err != nil:
+			return installed, err
+		case !isManaged(existing):
+			installed = append(installed, Installed{Path: path, State: StateUnmanaged})
+			continue
+		}
+		v := parseVersion(existing)
+		state := StateCurrent
+		if v < Version {
+			state = StateOutdated
+		} else if v > Version {
+			state = StateNewer
+		}
+		installed = append(installed, Installed{Path: path, State: state, Version: v})
+	}
+	return installed, nil
+}
+
+// skillPaths returns the SKILL.md path in each skills directory for scope,
+// with duplicates removed. For ScopeProject it returns an error if any path
+// resolves outside root.
+func skillPaths(scope Scope, root string) ([]string, error) {
 	dirs, err := Dirs(scope, root)
 	if err != nil {
-		return false
+		return nil, err
 	}
+	paths := []string{}
+	seen := map[string]bool{}
 	for _, dir := range dirs {
-		b, err := os.ReadFile(filepath.Join(dir, Name, "SKILL.md"))
-		if err != nil || !isManaged(b) {
-			return false
+		path := filepath.Join(dir, Name, "SKILL.md")
+		// Projects often symlink .claude/skills to .agents/skills (this repo
+		// does). Don't report the same file twice.
+		key := resolve(path)
+		if seen[key] {
+			continue
 		}
+		seen[key] = true
+		if scope == ScopeProject {
+			if err := checkInside(root, path); err != nil {
+				return nil, err
+			}
+		}
+		paths = append(paths, path)
 	}
-	return true
+	return paths, nil
 }
 
 // errSymlink is returned by readRegularFile for a symlink. Callers treat a
