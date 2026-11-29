@@ -305,3 +305,36 @@ func assertStates(t *testing.T, root string, want ...State) {
 		t.Fatalf("Check states = %v, want %v", got, want)
 	}
 }
+
+func TestUpdateOutdatedOnlyTouchesOutdated(t *testing.T) {
+	root := t.TempDir()
+	agents := filepath.Join(root, ".agents/skills/devbox/SKILL.md")
+	claude := filepath.Join(root, ".claude/skills/devbox/SKILL.md")
+	older := "---\nname: devbox\nmetadata:\n  managed-by: devbox\n---\nolder\n"
+	edited := Content() + "\nmy local notes\n"
+	writeFile(t, agents, older)
+	writeFile(t, claude, edited)
+
+	results, err := UpdateOutdated(ScopeProject, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatuses(t, results, StatusUpdated)
+	if b, _ := os.ReadFile(agents); string(b) != Content() {
+		t.Error("outdated copy was not updated")
+	}
+	if b, _ := os.ReadFile(claude); string(b) != edited {
+		t.Error("UpdateOutdated overwrote an edited copy that was already current")
+	}
+
+	// A missing copy is not created.
+	empty := t.TempDir()
+	results, err = UpdateOutdated(ScopeProject, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatuses(t, results)
+	if _, err := os.Stat(filepath.Join(empty, ".agents")); !os.IsNotExist(err) {
+		t.Error("UpdateOutdated created a missing copy")
+	}
+}

@@ -256,6 +256,27 @@ func Check(scope Scope, root string) ([]Installed, error) {
 	return installed, nil
 }
 
+// UpdateOutdated rewrites only the devbox-managed copies for scope whose
+// skill version is older than Version. Unlike Install, it never creates a
+// missing copy or touches a current one, even if its contents were edited.
+func UpdateOutdated(scope Scope, root string) ([]Result, error) {
+	installed, err := Check(scope, root)
+	if err != nil {
+		return nil, err
+	}
+	results := []Result{}
+	for _, in := range installed {
+		if in.State != StateOutdated {
+			continue
+		}
+		if err := replaceFile(in.Path, []byte(Content())); err != nil {
+			return results, err
+		}
+		results = append(results, Result{in.Path, StatusUpdated})
+	}
+	return results, nil
+}
+
 // skillPaths returns the SKILL.md path in each skills directory for scope,
 // with duplicates removed. For ScopeProject it returns an error if any path
 // resolves outside root.

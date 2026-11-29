@@ -65,6 +65,9 @@ func TestRefreshSkill(t *testing.T) {
 	if strings.Contains(out, "project") {
 		t.Errorf("devbox run printed a project hint: %q", out)
 	}
+	if _, err := os.Stat(filepath.Join(home, ".agents/skills/devbox")); !os.IsNotExist(err) {
+		t.Error("refresh created a user skill copy that wasn't installed")
+	}
 
 	// devbox shell hints about the outdated project skill without rewriting it.
 	out = run("shell")

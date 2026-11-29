@@ -321,13 +321,9 @@ func refreshSkill(cmd *cobra.Command) {
 		return
 	}
 
-	if installed, err := skill.Check(skill.ScopeUser, ""); err == nil && hasState(installed, skill.StateOutdated) {
-		results, _ := skill.Install(skill.ScopeUser, "", false)
-		for _, result := range results {
-			if result.Status == skill.StatusUpdated {
-				ux.Finfof(cmd.ErrOrStderr(), "Updated the devbox skill in %s\n", displayPath(result.Path))
-			}
-		}
+	results, _ := skill.UpdateOutdated(skill.ScopeUser, "")
+	for _, result := range results {
+		ux.Finfof(cmd.ErrOrStderr(), "Updated the devbox skill in %s\n", displayPath(result.Path))
 	}
 
 	if cmd.Name() == "run" {
