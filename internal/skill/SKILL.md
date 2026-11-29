@@ -3,7 +3,7 @@ name: devbox
 description: Use whenever a project contains a devbox.json, or the user mentions devbox. Run builds, tests, and tools through `devbox run` so they use the project's pinned packages; add tools with `devbox add` instead of brew/apt/global installs; and fix missing commands, native library or linker errors, and service setup (postgres, redis, mysql, ...) the devbox way.
 metadata:
   managed-by: devbox
-  devbox-version: "{{DEVBOX_VERSION}}"
+  version: "1"
 ---
 
 # Devbox
@@ -122,4 +122,5 @@ The usual cause is a native library outside the Nix environment.
    `devbox shellenv`.
 
 When stuck, rerun with `--debug`, run `devbox install` to rebuild, and check
-`devbox info <pkg>`. Docs: https://www.jetify.com/docs/devbox/
+`devbox info <pkg>`. Every command documents its flags with `--help`. Source
+and issues: https://github.com/jetify-com/devbox
