@@ -60,10 +60,31 @@ func GetFile(project devboxProject) (*File, error) {
 		return nil, err
 	}
 
+	// A lockfile can contain JSON null where we expect an object, for example
+	// "packages": null. Treat those as missing instead of panicking later.
+	lockFile.dropNullEntries()
+
 	// If the lockfile has legacy StorePath fields, we need to convert them to the new format
 	ensurePackagesHaveOutputs(lockFile.Packages)
 
 	return lockFile, nil
+}
+
+// dropNullEntries replaces a null "packages" map with an empty one and removes
+// package and system entries that are null. A removed package is resolved again
+// the next time it is needed, the same as a package that is not in the file.
+func (f *File) dropNullEntries() {
+	if f.Packages == nil {
+		f.Packages = map[string]*Package{}
+	}
+	maps.DeleteFunc(f.Packages, func(_ string, pkg *Package) bool {
+		return pkg == nil
+	})
+	for _, pkg := range f.Packages {
+		maps.DeleteFunc(pkg.Systems, func(_ string, sysInfo *SystemInfo) bool {
+			return sysInfo == nil
+		})
+	}
 }
 
 func (f *File) Add(pkgs ...string) error {

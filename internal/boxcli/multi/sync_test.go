@@ -59,3 +59,37 @@ func TestSyncLockfilesOnlyRequestedPackages(t *testing.T) {
 		}
 	}
 }
+
+// TestSyncLockfilesNullPackage checks that a null package entry in one
+// devbox.lock doesn't crash the sync, and the real entries still get synced.
+func TestSyncLockfilesNullPackage(t *testing.T) {
+	root := t.TempDir()
+	write := func(dir, content string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "devbox.lock")
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	oldLock := write(filepath.Join(root, "old"), `{"lockfile_version": "1", "packages": {"go@latest": {"last_modified": "2024-01-01T00:00:00Z"}, "hello": null}}`)
+	write(filepath.Join(root, "new"), `{"lockfile_version": "1", "packages": {"go@latest": {"last_modified": "2024-06-01T00:00:00Z"}, "hello": null}}`)
+	write(filepath.Join(root, "empty"), `{"lockfile_version": "1", "packages": null}`)
+
+	t.Chdir(root)
+
+	if err := SyncLockfiles(nil); err != nil {
+		t.Fatalf("SyncLockfiles() error: %v", err)
+	}
+
+	var got lock.File
+	if err := cuecfg.ParseFile(oldLock, &got); err != nil {
+		t.Fatal(err)
+	}
+	if gotTime := got.Packages["go@latest"].LastModified; gotTime != "2024-06-01T00:00:00Z" {
+		t.Errorf("go@latest LastModified = %q, want the newer time", gotTime)
+	}
+}
