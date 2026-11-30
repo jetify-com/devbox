@@ -62,6 +62,9 @@ func TestSyncLockfilesOnlyRequestedPackages(t *testing.T) {
 
 // TestSyncLockfilesNullPackage checks that a null package entry in one
 // devbox.lock doesn't crash the sync, and the real entries still get synced.
+// "hello" is null in the old lockfile but valid in the new one, so it reaches
+// the update loop in SyncLockfiles. "gone" is null everywhere, so it is only
+// skipped when collecting the latest packages.
 func TestSyncLockfilesNullPackage(t *testing.T) {
 	root := t.TempDir()
 	write := func(dir, content string) string {
@@ -75,8 +78,8 @@ func TestSyncLockfilesNullPackage(t *testing.T) {
 		}
 		return path
 	}
-	oldLock := write(filepath.Join(root, "old"), `{"lockfile_version": "1", "packages": {"go@latest": {"last_modified": "2024-01-01T00:00:00Z"}, "hello": null}}`)
-	write(filepath.Join(root, "new"), `{"lockfile_version": "1", "packages": {"go@latest": {"last_modified": "2024-06-01T00:00:00Z"}, "hello": null}}`)
+	oldLock := write(filepath.Join(root, "old"), `{"lockfile_version": "1", "packages": {"go@latest": {"last_modified": "2024-01-01T00:00:00Z"}, "hello": null, "gone": null}}`)
+	write(filepath.Join(root, "new"), `{"lockfile_version": "1", "packages": {"go@latest": {"last_modified": "2024-06-01T00:00:00Z"}, "hello": {"last_modified": "2024-06-01T00:00:00Z"}, "gone": null}}`)
 	write(filepath.Join(root, "empty"), `{"lockfile_version": "1", "packages": null}`)
 
 	t.Chdir(root)
@@ -91,5 +94,8 @@ func TestSyncLockfilesNullPackage(t *testing.T) {
 	}
 	if gotTime := got.Packages["go@latest"].LastModified; gotTime != "2024-06-01T00:00:00Z" {
 		t.Errorf("go@latest LastModified = %q, want the newer time", gotTime)
+	}
+	if got.Packages["hello"] != nil {
+		t.Errorf("hello = %+v, want it left as null", got.Packages["hello"])
 	}
 }
