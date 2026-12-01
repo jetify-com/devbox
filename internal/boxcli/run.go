@@ -294,25 +294,45 @@ func wrapArgsForRun(rootCmd *cobra.Command, args []string) []string {
 			continue
 		}
 
-		var flag *pflag.Flag
+		var known, takesNextArg bool
 		if strings.HasPrefix(arg, "--") {
-			flag = runFlags.Lookup(strings.TrimLeft(arg, "-"))
+			flag := runFlags.Lookup(strings.TrimLeft(arg, "-"))
+			// A non-boolean flag takes the next argument, e.g. --flag1 val1
+			known, takesNextArg = flag != nil, flag != nil && flag.NoOptDefVal == ""
 		} else {
-			flag = runFlags.ShorthandLookup(strings.TrimLeft(arg, "-"))
+			known, takesNextArg = lookupShorthands(runFlags, arg[1:])
 		}
-		if flag == nil {
+		if !known {
 			// found an invalid flag, just return args as-is
 			return args
 		}
-		if flag.NoOptDefVal == "" {
-			// This is a non-boolean flag, e.g. --flag1 val1
+		if takesNextArg {
 			i += 2
 		} else {
-			// This is a boolean flag, e.g. --bool-flag
 			i++
 		}
 	}
 
 	// This means there is no non-flag command. Just return as is.
 	return args
+}
+
+// lookupShorthands reports whether every flag in a group of shorthand flags,
+// such as "lq" from -lq, is known, and whether the group takes the next
+// argument as a value. As in pflag, a non-boolean flag takes the rest of the
+// group as its value (-cdir), or the next argument when it ends the group.
+func lookupShorthands(flags *pflag.FlagSet, shorthands string) (known, takesNextArg bool) {
+	if shorthands == "" {
+		return false, false
+	}
+	for i := range len(shorthands) {
+		flag := flags.ShorthandLookup(shorthands[i : i+1])
+		if flag == nil {
+			return false, false
+		}
+		if flag.NoOptDefVal == "" {
+			return true, i == len(shorthands)-1
+		}
+	}
+	return true, false
 }
