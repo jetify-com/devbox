@@ -42,7 +42,7 @@ func (pkgs *PackagesMutator) Remove(versionedName string) {
 		return
 	}
 	pkgs.collection = slices.Delete(pkgs.collection, i, i+1)
-	pkgs.ast.removePackage(name)
+	pkgs.ast.removePackage(name, version)
 }
 
 // AddPlatforms adds a platform to the list of platforms for a given package
