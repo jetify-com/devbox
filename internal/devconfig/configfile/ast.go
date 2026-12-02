@@ -144,12 +144,12 @@ func (c *configAST) appendPackageToArray(arr *hujson.Array, versionedName string
 }
 
 // removePackage removes a package from the packages field.
-func (c *configAST) removePackage(name string) {
+func (c *configAST) removePackage(name, version string) {
 	switch val := c.packagesField(false).Value.Value.(type) {
 	case *hujson.Object:
 		c.removePackageMember(val, name)
 	case *hujson.Array:
-		c.removePackageElement(val, name)
+		c.removePackageElement(val, name, version)
 	default:
 		panic("packages field must be an object or array")
 	}
@@ -164,8 +164,8 @@ func (c *configAST) removePackageMember(pkgs *hujson.Object, name string) {
 	pkgs.Members = slices.Delete(pkgs.Members, i, i+1)
 }
 
-func (c *configAST) removePackageElement(arr *hujson.Array, name string) {
-	i := c.packageElementIndex(arr, name)
+func (c *configAST) removePackageElement(arr *hujson.Array, name, version string) {
+	i := c.packageElementIndex(arr, name, version)
 	if i == -1 {
 		return
 	}
@@ -354,11 +354,12 @@ func (*configAST) memberIndex(obj *hujson.Object, name string) int {
 }
 
 // packageElementIndex returns the index of a package from an array of
-// versionedName strings.
-func (*configAST) packageElementIndex(arr *hujson.Array, name string) int {
+// versionedName strings. Both the name and version must match, since the
+// array may contain the same package at different versions.
+func (*configAST) packageElementIndex(arr *hujson.Array, name, version string) int {
 	return slices.IndexFunc(arr.Elements, func(v hujson.Value) bool {
-		elemName, _ := parseVersionedName(v.Value.(hujson.Literal).String())
-		return elemName == name
+		elemName, elemVersion := parseVersionedName(v.Value.(hujson.Literal).String())
+		return elemName == name && elemVersion == version
 	})
 }
 
