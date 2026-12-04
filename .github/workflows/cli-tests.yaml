@@ -442,7 +442,7 @@ jobs:
           # the Nix client and daemon authenticate to GitHub and avoid the
           # anonymous API rate limit (HTTP 403) when resolving `github:` flake refs.
           extra-conf: |
-            experimental-features = ca-derivations fetch-closure
+            experimental-features = ca-derivations
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
           nix-package-url: https://releases.nixos.org/nix/nix-${{ matrix.nix-version }}/nix-${{ matrix.nix-version }}-${{ runner.arch == 'X64' && 'x86_64' || 'aarch64' }}-${{ runner.os == 'macOS' && 'darwin' || 'linux' }}.tar.xz
       - name: Run devbox install, devbox run, devbox rm

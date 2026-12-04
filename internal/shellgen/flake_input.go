@@ -57,7 +57,7 @@ func (f *flakeInput) BuildInputsForSymlinkJoin() ([]*SymlinkJoin, error) {
 		}
 
 		// Skip packages that are already in the binary cache. These will be directly
-		// included in the buildInputs using `builtins.fetchClosure` of their store paths.
+		// included in the buildInputs by their store paths (see storePathExpr).
 		inCache, err := pkg.IsInBinaryCache()
 		if err != nil {
 			return nil, err
