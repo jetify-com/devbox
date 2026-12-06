@@ -202,6 +202,9 @@ func fakeNixConfig(t *testing.T) (path string, nixConfig func() string) {
 const secretConfig = "access-tokens = github.com=ghp_SECRETTOKEN"
 
 func TestCmdExtraConfigStaysOffCommandLine(t *testing.T) {
+	// Nix inherits this process's environment, which might already set
+	// NIX_CONFIG (CI does). An empty value is treated as unset.
+	t.Setenv("NIX_CONFIG", "")
 	path, nixConfig := fakeNixConfig(t)
 	logs := &bytes.Buffer{}
 	n := &Nix{
@@ -234,20 +237,36 @@ func TestCmdExtraConfigStaysOffCommandLine(t *testing.T) {
 }
 
 func TestCmdExtraConfigAppendsToNixConfig(t *testing.T) {
-	path, nixConfig := fakeNixConfig(t)
-	env := []string{"NIX_CONFIG=substituters = https://cache.example.com", "FOO=bar"}
-	cmd := &Cmd{Path: path, Args: Args{path}, Env: env, ExtraConfig: secretConfig}
+	const userConfig = "substituters = https://cache.example.com"
+	want := userConfig + "\n" + secretConfig
 
-	if err := cmd.Run(t.Context()); err == nil {
-		t.Fatal("got nil error, want error")
-	}
-	want := "substituters = https://cache.example.com\n" + secretConfig
-	if got := nixConfig(); got != want {
-		t.Errorf("nix got NIX_CONFIG %q, want %q", got, want)
-	}
-	if !slices.Equal(cmd.Env, []string{"NIX_CONFIG=substituters = https://cache.example.com", "FOO=bar"}) {
-		t.Errorf("cmd.Env was modified: %q", cmd.Env)
-	}
+	t.Run("Env", func(t *testing.T) {
+		path, nixConfig := fakeNixConfig(t)
+		env := []string{"NIX_CONFIG=" + userConfig, "FOO=bar"}
+		cmd := &Cmd{Path: path, Args: Args{path}, Env: env, ExtraConfig: secretConfig}
+
+		if err := cmd.Run(t.Context()); err == nil {
+			t.Fatal("got nil error, want error")
+		}
+		if got := nixConfig(); got != want {
+			t.Errorf("nix got NIX_CONFIG %q, want %q", got, want)
+		}
+		if !slices.Equal(cmd.Env, []string{"NIX_CONFIG=" + userConfig, "FOO=bar"}) {
+			t.Errorf("cmd.Env was modified: %q", cmd.Env)
+		}
+	})
+	t.Run("Inherited", func(t *testing.T) {
+		t.Setenv("NIX_CONFIG", userConfig)
+		path, nixConfig := fakeNixConfig(t)
+		cmd := &Cmd{Path: path, Args: Args{path}, ExtraConfig: secretConfig}
+
+		if err := cmd.Run(t.Context()); err == nil {
+			t.Fatal("got nil error, want error")
+		}
+		if got := nixConfig(); got != want {
+			t.Errorf("nix got NIX_CONFIG %q, want %q", got, want)
+		}
+	})
 }
 
 func TestCmdEnvironWithoutExtraConfig(t *testing.T) {

@@ -355,7 +355,10 @@ func (c *Cmd) environ() []string {
 	config := c.ExtraConfig
 	for _, kv := range env {
 		if value, ok := strings.CutPrefix(kv, "NIX_CONFIG="); ok {
-			config = value + "\n" + c.ExtraConfig
+			config = c.ExtraConfig
+			if value != "" {
+				config = value + "\n" + c.ExtraConfig
+			}
 		}
 	}
 	return append(slices.Clip(env), "NIX_CONFIG="+config)
