@@ -63,6 +63,13 @@ type Nix struct {
 	// ExtraArgs are command line arguments to pass to every Nix command.
 	ExtraArgs Args
 
+	// ExtraConfig is Nix configuration, in nix.conf format, to pass to
+	// every Nix command through the NIX_CONFIG environment variable. Unlike
+	// ExtraArgs, it isn't part of the command line, so it can hold secrets
+	// such as access tokens without them appearing in error messages, logs
+	// or the process list.
+	ExtraConfig string
+
 	info     Info
 	infoErr  error
 	infoOnce sync.Once

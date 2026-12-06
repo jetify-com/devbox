@@ -54,18 +54,24 @@ type Cmd struct {
 	// any output.
 	MaxAttempts int
 
+	// ExtraConfig is Nix configuration appended to NIX_CONFIG in the
+	// command's environment. It keeps settings such as access tokens off
+	// the command line. See [Nix.ExtraConfig].
+	ExtraConfig string
+
 	execCmd *exec.Cmd
 	err     error
 	dur     time.Duration
 }
 
 // Command creates an arbitrary Nix command that uses the Path, ExtraArgs,
-// Logger and other defaults from n.
+// ExtraConfig, Logger and other defaults from n.
 func (n *Nix) Command(args ...any) *Cmd {
 	cmd := &Cmd{
 		Args:        make(Args, 1, 1+len(n.ExtraArgs)+len(args)),
 		Logger:      n.logger(),
 		MaxAttempts: n.MaxAttempts,
+		ExtraConfig: n.ExtraConfig,
 	}
 	cmd.Path, cmd.err = n.resolvePath()
 
@@ -282,7 +288,7 @@ func (c *Cmd) initExecCommand(ctx context.Context) *exec.Cmd {
 	c.execCmd = exec.CommandContext(ctx, c.Path)
 	c.execCmd.Path = c.Path
 	c.execCmd.Args = c.Args.StringSlice()
-	c.execCmd.Env = c.Env
+	c.execCmd.Env = c.environ()
 	c.execCmd.Stdin = c.Stdin
 	c.execCmd.Stdout = c.Stdout
 	c.execCmd.Stderr = c.Stderr
@@ -328,6 +334,31 @@ func (c *Cmd) initExecCommand(ctx context.Context) *exec.Cmd {
 	// interrupt.
 	c.execCmd.WaitDelay = 15 * time.Second
 	return c.execCmd
+}
+
+// environ returns the environment for the Nix process: c.Env (or the current
+// process's environment when c.Env is nil) with c.ExtraConfig appended to
+// NIX_CONFIG. It doesn't modify c.Env.
+func (c *Cmd) environ() []string {
+	if c.ExtraConfig == "" {
+		return c.Env
+	}
+	env := c.Env
+	if env == nil {
+		env = os.Environ()
+	}
+
+	// exec.Cmd uses the last value of a duplicated variable, so extend
+	// the last NIX_CONFIG and add it at the end. Settings later in
+	// NIX_CONFIG override earlier ones, the same as --option overrides
+	// nix.conf.
+	config := c.ExtraConfig
+	for _, kv := range env {
+		if value, ok := strings.CutPrefix(kv, "NIX_CONFIG="); ok {
+			config = value + "\n" + c.ExtraConfig
+		}
+	}
+	return append(slices.Clip(env), "NIX_CONFIG="+config)
 }
 
 func (c *Cmd) error(ctx context.Context, err error) error {

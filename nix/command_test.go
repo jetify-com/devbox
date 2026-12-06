@@ -3,8 +3,10 @@ package nix
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -170,6 +172,91 @@ func TestCmdStopsRetryingWhenCanceled(t *testing.T) {
 	}
 	if got, want := runs(), 1; got != want {
 		t.Errorf("got %d runs, want %d", got, want)
+	}
+}
+
+// fakeNixConfig writes a script that pretends to be Nix. It saves the
+// NIX_CONFIG it was run with and fails with a Nix error. It returns the
+// script path and a function that returns the saved NIX_CONFIG.
+func fakeNixConfig(t *testing.T) (path string, nixConfig func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "nix-config")
+	script := "#!/bin/sh\n" +
+		"printf '%s' \"$NIX_CONFIG\" > " + configFile + "\n" +
+		"echo 'error: unable to download' >&2\n" +
+		"exit 1\n"
+	path = filepath.Join(dir, "nix")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path, func() string {
+		b, err := os.ReadFile(configFile)
+		if err != nil {
+			t.Fatalf("nix didn't run: %v", err)
+		}
+		return string(b)
+	}
+}
+
+const secretConfig = "access-tokens = github.com=ghp_SECRETTOKEN"
+
+func TestCmdExtraConfigStaysOffCommandLine(t *testing.T) {
+	path, nixConfig := fakeNixConfig(t)
+	logs := &bytes.Buffer{}
+	n := &Nix{
+		Path:        path,
+		ExtraConfig: secretConfig,
+		Logger:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	cmd := n.Command("flake", "metadata")
+
+	_, err := cmd.Output(t.Context())
+	if err == nil {
+		t.Fatal("got nil error, want error")
+	}
+	if got := nixConfig(); got != secretConfig {
+		t.Errorf("nix got NIX_CONFIG %q, want %q", got, secretConfig)
+	}
+	if logs.Len() == 0 {
+		t.Error("got no debug logs")
+	}
+	for name, got := range map[string]string{
+		"args":       strings.Join(cmd.Args.StringSlice(), " "),
+		"error":      err.Error(),
+		"debug logs": logs.String(),
+		"log value":  cmd.LogValue().String(),
+	} {
+		if strings.Contains(got, "ghp_SECRETTOKEN") {
+			t.Errorf("found the access token in the %s: %s", name, got)
+		}
+	}
+}
+
+func TestCmdExtraConfigAppendsToNixConfig(t *testing.T) {
+	path, nixConfig := fakeNixConfig(t)
+	env := []string{"NIX_CONFIG=substituters = https://cache.example.com", "FOO=bar"}
+	cmd := &Cmd{Path: path, Args: Args{path}, Env: env, ExtraConfig: secretConfig}
+
+	if err := cmd.Run(t.Context()); err == nil {
+		t.Fatal("got nil error, want error")
+	}
+	want := "substituters = https://cache.example.com\n" + secretConfig
+	if got := nixConfig(); got != want {
+		t.Errorf("nix got NIX_CONFIG %q, want %q", got, want)
+	}
+	if !slices.Equal(cmd.Env, []string{"NIX_CONFIG=substituters = https://cache.example.com", "FOO=bar"}) {
+		t.Errorf("cmd.Env was modified: %q", cmd.Env)
+	}
+}
+
+func TestCmdEnvironWithoutExtraConfig(t *testing.T) {
+	if env := (&Cmd{}).environ(); env != nil {
+		t.Errorf("got env %q, want nil so that Nix inherits the current environment", env)
+	}
+	env := []string{"FOO=bar"}
+	if got := (&Cmd{Env: env}).environ(); !slices.Equal(got, env) {
+		t.Errorf("got env %q, want %q", got, env)
 	}
 }
 
