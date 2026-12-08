@@ -25,12 +25,13 @@ func TestRunScriptUsesBashForBashisms(t *testing.T) {
 	}
 
 	// `source` fails under dash (`source: not found`) but succeeds under bash.
+	// RunScript runs with its working directory set to dir, so reference the
+	// file relatively to avoid quoting issues if the temp dir path has spaces.
 	dir := t.TempDir()
-	sourced := filepath.Join(dir, "sourced.sh")
-	if err := os.WriteFile(sourced, []byte("SOURCED=1\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "sourced.sh"), []byte("SOURCED=1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := RunScript(dir, "source "+sourced, map[string]string{})
+	err := RunScript(dir, "source ./sourced.sh", map[string]string{})
 	if err != nil {
 		t.Fatalf("RunScript should run bashisms under bash, got error: %v", err)
 	}

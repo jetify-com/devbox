@@ -51,10 +51,12 @@ func scriptRunnerPath() string {
 	}
 	// bash may be installed at a well-known location even when it isn't on
 	// PATH (e.g. a restricted environment where PATH doesn't include /bin or
-	// /usr/bin). Check those before giving up on bash.
+	// /usr/bin). Check those before giving up on bash. exec.LookPath verifies
+	// the candidate is actually executable, so a non-executable file falls
+	// through to the next candidate (or to sh).
 	for _, p := range []string{"/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"} {
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-			return p
+		if path, err := exec.LookPath(p); err == nil {
+			return path
 		}
 	}
 	// Fall back to POSIX sh.
