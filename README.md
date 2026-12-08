@@ -54,7 +54,7 @@ skip the confirmation prompt. After that, devbox keeps itself up to date from
 GitHub releases (`devbox version update`).
 
 Read more on the
-[Devbox docs](https://www.jetify.com/docs/devbox/installing-devbox/).
+[Devbox docs](https://www.jetify.com/docs/docs/devbox/installing-devbox/).
 
 ## Benefits
 
@@ -165,14 +165,14 @@ ensuring we don't pollute your machine.
    ```
 
 Read more on the
-[Devbox docs Quickstart](https://www.jetify.com/docs/devbox/quickstart/).
+[Devbox docs Quickstart](https://www.jetify.com/docs/docs/devbox/quickstart/).
 
 ## Additional commands
 
 `devbox help` - see all commands
 
 See the
-[CLI Reference](https://www.jetify.com/docs/devbox/cli-reference/devbox) for
+[CLI Reference](https://www.jetify.com/docs/docs/devbox/cli-reference/devbox) for
 the full list of commands.
 
 ## Join our Developer Community

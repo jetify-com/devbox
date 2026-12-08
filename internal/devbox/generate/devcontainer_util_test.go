@@ -4,10 +4,14 @@
 package generate
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	buildpkg "go.jetify.com/devbox/internal/build"
+	"go.jetify.com/devbox/internal/devbox/devopt"
 )
 
 // TestCreateDockerfileDevOmitsNixStoreOptimise ensures the generated dev
@@ -137,5 +141,21 @@ func TestGetRelativePathToConfig(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("getRelativePathToConfig(%q, %q) = %q, want %q", tt.sourceDir, tt.configDir, got, tt.want)
 		}
+	}
+}
+
+func TestCreateEnvrcIncludesDocsURL(t *testing.T) {
+	dir := t.TempDir()
+	err := CreateEnvrc(context.Background(), devopt.EnvrcOpts{EnvrcDir: dir, ConfigDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, ".envrc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# check out " + buildpkg.DocsURL("ide-configuration/direnv/") + "\n"
+	if !strings.Contains(string(got), want) {
+		t.Errorf("generated .envrc missing docs link %q:\n%s", want, got)
 	}
 }
