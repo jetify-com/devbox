@@ -122,4 +122,5 @@ The usual cause is a native library outside the Nix environment.
    `devbox shellenv`.
 
 When stuck, rerun with `--debug`, run `devbox install` to rebuild, and check
-`devbox info <pkg>`. Docs: https://www.jetify.com/docs/devbox/
+`devbox info <pkg>`. Every command documents its flags with `--help`. Source
+and issues: https://github.com/jetify-com/devbox
