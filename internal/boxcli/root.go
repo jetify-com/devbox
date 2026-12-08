@@ -46,6 +46,7 @@ func RootCmd() *cobra.Command {
 				cmd.SetErr(io.Discard)
 			}
 			vercheck.CheckVersion(cmd.ErrOrStderr(), cmd.CommandPath())
+			refreshSkill(cmd)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()

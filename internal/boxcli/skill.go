@@ -54,6 +54,7 @@ func skillCmd() *cobra.Command {
 	command.AddCommand(skillInstallCmd())
 	command.AddCommand(skillUninstallCmd())
 	command.AddCommand(skillShowCmd())
+	command.AddCommand(skillStatusCmd())
 	return command
 }
 
@@ -108,6 +109,42 @@ func skillShowCmd() *cobra.Command {
 	}
 }
 
+func skillStatusCmd() *cobra.Command {
+	flags := &skillCmdFlags{}
+	command := &cobra.Command{
+		Use:   "status",
+		Short: "Show whether the devbox skill is installed and up to date",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			scopes, err := flags.scopes()
+			if err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			for _, scope := range scopes {
+				root, err := skillRoot(cmd, flags, scope)
+				if err != nil {
+					return err
+				}
+				if scope == skill.ScopeProject && root == "" {
+					continue
+				}
+				installed, err := skill.Check(scope, root)
+				if err != nil {
+					return err
+				}
+				for _, in := range installed {
+					fmt.Fprintf(w, "%-9s %s\n", in.State, displayPath(in.Path))
+				}
+			}
+			fmt.Fprintf(w, "\nThis devbox has skill version %d.\n", skill.Version)
+			return nil
+		},
+	}
+	flags.register(command)
+	return command
+}
+
 func (f *skillCmdFlags) register(cmd *cobra.Command) {
 	f.config.register(cmd)
 	cmd.Flags().StringVarP(
@@ -119,31 +156,17 @@ func (f *skillCmdFlags) register(cmd *cobra.Command) {
 type skillAction func(scope skill.Scope, root string, force bool) ([]skill.Result, error)
 
 func runSkillCmd(cmd *cobra.Command, flags *skillCmdFlags, action skillAction) error {
-	var scopes []skill.Scope
-	switch flags.scope {
-	case skillScopeProject:
-		scopes = []skill.Scope{skill.ScopeProject}
-	case skillScopeUser:
-		scopes = []skill.Scope{skill.ScopeUser}
-	case skillScopeAll:
-		scopes = []skill.Scope{skill.ScopeProject, skill.ScopeUser}
-	default:
-		return fmt.Errorf("invalid --scope %q (must be project, user or all)", flags.scope)
+	scopes, err := flags.scopes()
+	if err != nil {
+		return err
 	}
-
 	for _, scope := range scopes {
-		root := ""
-		if scope == skill.ScopeProject {
-			var err error
-			root, err = findProjectRoot(flags.config.path)
-			if errors.Is(err, devconfig.ErrNotFound) && flags.scope == skillScopeAll {
-				ux.Fwarningf(cmd.ErrOrStderr(),
-					"No devbox.json found, skipping the project skill. Run `devbox init` to create a project.\n")
-				continue
-			}
-			if err != nil {
-				return err
-			}
+		root, err := skillRoot(cmd, flags, scope)
+		if err != nil {
+			return err
+		}
+		if scope == skill.ScopeProject && root == "" {
+			continue
 		}
 		results, err := action(scope, root, flags.force)
 		printSkillResults(cmd.ErrOrStderr(), results)
@@ -152,6 +175,35 @@ func runSkillCmd(cmd *cobra.Command, flags *skillCmdFlags, action skillAction) e
 		}
 	}
 	return nil
+}
+
+func (f *skillCmdFlags) scopes() ([]skill.Scope, error) {
+	switch f.scope {
+	case skillScopeProject:
+		return []skill.Scope{skill.ScopeProject}, nil
+	case skillScopeUser:
+		return []skill.Scope{skill.ScopeUser}, nil
+	case skillScopeAll:
+		return []skill.Scope{skill.ScopeProject, skill.ScopeUser}, nil
+	default:
+		return nil, fmt.Errorf("invalid --scope %q (must be project, user or all)", f.scope)
+	}
+}
+
+// skillRoot returns the project root for ScopeProject. It returns "" (and
+// warns) when there's no devbox.json and the user didn't ask for the project
+// scope explicitly.
+func skillRoot(cmd *cobra.Command, flags *skillCmdFlags, scope skill.Scope) (string, error) {
+	if scope != skill.ScopeProject {
+		return "", nil
+	}
+	root, err := findProjectRoot(flags.config.path)
+	if errors.Is(err, devconfig.ErrNotFound) && flags.scope == skillScopeAll {
+		ux.Fwarningf(cmd.ErrOrStderr(),
+			"No devbox.json found, skipping the project skill. Run `devbox init` to create a project.\n")
+		return "", nil
+	}
+	return root, err
 }
 
 func findProjectRoot(path string) (string, error) {
@@ -166,15 +218,18 @@ func findProjectRoot(path string) (string, error) {
 }
 
 func printSkillResults(w io.Writer, results []skill.Result) {
-	for _, r := range results {
-		path := displayPath(r.Path)
-		switch r.Status {
+	for _, result := range results {
+		path := displayPath(result.Path)
+		switch result.Status {
 		case skill.StatusSkipped:
 			ux.Fwarningf(w, "%s was not created by devbox, leaving it alone (use --force to replace it)\n", path)
+		case skill.StatusNewer:
+			ux.Fwarningf(w, "%s is from a newer version of devbox, leaving it alone "+
+				"(upgrade devbox, or use --force to downgrade it)\n", path)
 		case skill.StatusNotFound:
 			// Nothing to report.
 		default:
-			fmt.Fprintf(w, "%s %s\n", r.Status, path)
+			fmt.Fprintf(w, "%s %s\n", result.Status, path)
 		}
 	}
 }
@@ -239,4 +294,60 @@ func installSkill(cmd *cobra.Command, projectDir string, scopes []skill.Scope) e
 		}
 	}
 	return nil
+}
+
+// refreshSkill keeps installed copies of the devbox skill current. It runs
+// before commands that set up the devbox environment:
+//
+//   - Outdated user-level copies are rewritten, since they belong to the user
+//     and aren't committed anywhere.
+//   - Outdated project copies are committed to the repo, so devbox only prints
+//     a hint for them, and only from interactive commands. `devbox run` stays
+//     quiet because agents parse its output.
+//
+// It never fails the command it runs before.
+func refreshSkill(cmd *cobra.Command) {
+	if envir.IsCI() {
+		return
+	}
+	// Only the top-level commands. `devbox skill install` and `devbox global
+	// run` share these names but aren't project environment commands.
+	if cmd.Parent() == nil || cmd.Parent().HasParent() {
+		return
+	}
+	switch cmd.Name() {
+	case "run", "shell", "install":
+	default:
+		return
+	}
+
+	results, _ := skill.UpdateOutdated(skill.ScopeUser, "")
+	for _, result := range results {
+		ux.Finfof(cmd.ErrOrStderr(), "Updated the devbox skill in %s\n", displayPath(result.Path))
+	}
+
+	if cmd.Name() == "run" {
+		return
+	}
+	path := ""
+	if f := cmd.Flags().Lookup("config"); f != nil {
+		path = f.Value.String()
+	}
+	root, err := findProjectRoot(path)
+	if err != nil {
+		return
+	}
+	if installed, err := skill.Check(skill.ScopeProject, root); err == nil && hasState(installed, skill.StateOutdated) {
+		ux.Finfof(cmd.ErrOrStderr(),
+			"This project's devbox skill is outdated. Run `devbox skill install --scope project` to update it.\n")
+	}
+}
+
+func hasState(installed []skill.Installed, state skill.State) bool {
+	for _, in := range installed {
+		if in.State == state {
+			return true
+		}
+	}
+	return false
 }

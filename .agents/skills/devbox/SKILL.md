@@ -3,7 +3,7 @@ name: devbox
 description: Use whenever a project contains a devbox.json, or the user mentions devbox. Run builds, tests, and tools through `devbox run` so they use the project's pinned packages; add tools with `devbox add` instead of brew/apt/global installs; and fix missing commands, native library or linker errors, and service setup (postgres, redis, mysql, ...) the devbox way.
 metadata:
   managed-by: devbox
-  devbox-version: "0.0.0-dev"
+  version: "1"
 ---
 
 # Devbox

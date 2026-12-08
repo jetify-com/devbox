@@ -36,3 +36,22 @@ cd ../bad
 ! exec devbox init --skill bogus
 stderr 'invalid --skill'
 ! exists devbox.json
+
+# devbox skill status reports outdated and newer installs.
+cd ../proj
+exec devbox skill status --scope project
+stdout 'current +\.agents/skills/devbox/SKILL.md'
+cp old.md .claude/skills/devbox/SKILL.md
+exec devbox skill status --scope project
+stdout 'outdated +\.claude/skills/devbox/SKILL.md'
+exec devbox skill install --scope project
+stderr 'updated \.claude/skills/devbox/SKILL.md'
+
+-- proj/old.md --
+---
+name: devbox
+metadata:
+  managed-by: devbox
+  devbox-version: "0.17.0"
+---
+old
