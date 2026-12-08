@@ -167,6 +167,13 @@ func searchDir(dir string) (*Config, error) {
 		if errors.Is(err, errIsDirectory) {
 			continue
 		}
+		// A candidate nested under a subdirectory (e.g. .config/devbox.json)
+		// can't exist when an intermediate path component is a regular file.
+		// Treat that like a missing file so that callers such as
+		// searchParentDirs keep searching instead of stopping on the error.
+		if errors.Is(err, errNotDirectory) {
+			continue
+		}
 		// Stop if we found a config but couldn't load it.
 		return cfg, err
 	}

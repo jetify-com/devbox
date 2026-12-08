@@ -150,6 +150,29 @@ func TestConfigSubdir(t *testing.T) {
 			t.Errorf("filepath.Dir(cfg.Root.AbsRootPath) = %q, want %q", gotDir, configDir)
 		}
 	})
+	t.Run("NonDirConfigDoesNotBreakParentSearch", func(t *testing.T) {
+		// A regular file (not a directory) named .config in an intermediate
+		// directory must not stop Find's upward search for a valid parent
+		// config. Reading <dir>/.config/devbox.json yields ENOTDIR here, which
+		// must be treated like a missing file rather than a hard error.
+		root, child, nested := mkNestedDirs(t)
+		if _, err := Init(root); err != nil {
+			t.Fatalf("Init(%q) error: %v", root, err)
+		}
+		dotConfig := filepath.Join(child, configfile.ConfigSubdir)
+		if err := os.WriteFile(dotConfig, []byte("not a directory"), 0o644); err != nil {
+			t.Fatalf("os.WriteFile(%q) error: %v", dotConfig, err)
+		}
+
+		cfg, err := Find(nested)
+		if err != nil {
+			t.Fatalf("Find(%q) error: %v", nested, err)
+		}
+		gotDir := filepath.Dir(cfg.Root.AbsRootPath)
+		if gotDir != root {
+			t.Errorf("filepath.Dir(cfg.Root.AbsRootPath) = %q, want %q", gotDir, root)
+		}
+	})
 }
 
 func TestFind(t *testing.T) {
