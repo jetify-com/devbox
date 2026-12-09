@@ -4,3 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # One PR per week for all Go module bumps, so vendor-hash (see
+    # .github/workflows/dependabot-vendor-hash.yml) is recomputed once instead
+    # of on N PRs that conflict on go.sum and vendor-hash.
+    groups:
+      go-modules:
+        patterns:
+          - "*"
