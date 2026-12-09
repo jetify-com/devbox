@@ -16,6 +16,7 @@ import (
 	"go.jetify.com/devbox/internal/boxcli/midcobra"
 	"go.jetify.com/devbox/internal/cmdutil"
 	"go.jetify.com/devbox/internal/debug"
+	"go.jetify.com/devbox/internal/devconfig"
 	"go.jetify.com/devbox/internal/launcher"
 	"go.jetify.com/devbox/internal/plugin"
 	"go.jetify.com/devbox/internal/telemetry"
@@ -45,7 +46,9 @@ func RootCmd() *cobra.Command {
 			if flags.quiet {
 				cmd.SetErr(io.Discard)
 			}
-			vercheck.CheckVersion(cmd.ErrOrStderr(), cmd.CommandPath())
+			vercheck.CheckVersion(cmd.ErrOrStderr(), cmd.CommandPath(), func() bool {
+				return projectPinsVersion(cmd)
+			})
 			refreshSkill(cmd)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -141,6 +144,28 @@ func Main() {
 	// in middlewares as well.
 	timer.End()
 	os.Exit(code)
+}
+
+// projectPinsVersion reports whether the project that cmd runs on sets
+// devbox_version in its devbox.json. It returns false if there is no such
+// project, and for devbox global commands, whose config isn't known yet.
+func projectPinsVersion(cmd *cobra.Command) bool {
+	configPath := ""
+	if flag := cmd.Flag("config"); flag != nil && flag.Value.Type() == "string" {
+		configPath = flag.Value.String()
+	}
+
+	var cfg *devconfig.Config
+	var err error
+	switch {
+	case configPath != "":
+		cfg, err = devconfig.Open(configPath)
+	case strings.HasPrefix(cmd.CommandPath(), "devbox global"):
+		return false
+	default:
+		cfg, err = devconfig.Find(".")
+	}
+	return err == nil && cfg.Root.DevboxVersion != nil
 }
 
 func listAllCommands(cmd *cobra.Command, indent string) {

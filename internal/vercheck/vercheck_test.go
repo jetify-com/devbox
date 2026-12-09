@@ -22,7 +22,7 @@ func TestCheckVersion(t *testing.T) {
 		t.Setenv(envir.LauncherVersion, "")
 		t.Setenv(envir.DevboxLatestVersion, "")
 		buf := new(bytes.Buffer)
-		CheckVersion(buf, "devbox shell")
+		CheckVersion(buf, "devbox shell", nil)
 		if buf.String() != "" {
 			t.Errorf("expected empty string, got %q", buf.String())
 		}
@@ -34,7 +34,7 @@ func TestCheckVersion(t *testing.T) {
 		t.Setenv(envir.LauncherVersion, "v0.1.0")
 
 		buf := new(bytes.Buffer)
-		CheckVersion(buf, "devbox shell")
+		CheckVersion(buf, "devbox shell", nil)
 		if !strings.Contains(buf.String(), "New launcher available") {
 			t.Errorf("expected notice about new launcher version, got %q", buf.String())
 		}
@@ -47,7 +47,7 @@ func TestCheckVersion(t *testing.T) {
 		for i, want := range []bool{true, false} {
 			os.Unsetenv(envName)
 			buf := new(bytes.Buffer)
-			CheckVersion(buf, "devbox shell")
+			CheckVersion(buf, "devbox shell", nil)
 			if got := strings.Contains(buf.String(), "New launcher available"); got != want {
 				t.Errorf("run %d: got notice %v, want %v (output %q)", i, got, want, buf.String())
 			}
@@ -67,9 +67,34 @@ func TestCheckVersion(t *testing.T) {
 		currentDevboxVersion = "v0.4.8"
 
 		buf := new(bytes.Buffer)
-		CheckVersion(buf, "devbox shell")
+		CheckVersion(buf, "devbox shell", nil)
 		if !strings.Contains(buf.String(), "New devbox available") {
 			t.Errorf("expected notice about new devbox version, got %q", buf.String())
+		}
+	})
+
+	t.Run("skip_binary_notice_if_project_pins_version", func(t *testing.T) {
+		defer os.Unsetenv(envName)
+		t.Setenv(envir.LauncherVersion, strings.TrimPrefix(expectedLauncherVersion, "v"))
+		t.Setenv(envir.DevboxLatestVersion, "0.4.9")
+		currentDevboxVersion = "v0.4.8"
+
+		for _, scenario := range []struct {
+			name       string
+			isPinned   func() bool
+			wantNotice bool
+		}{
+			{"pinned", func() bool { return true }, false},
+			{"not_pinned", func() bool { return false }, true},
+		} {
+			t.Run(scenario.name, func(t *testing.T) {
+				os.Unsetenv(envName)
+				buf := new(bytes.Buffer)
+				CheckVersion(buf, "devbox shell", scenario.isPinned)
+				if got := strings.Contains(buf.String(), "New devbox available"); got != scenario.wantNotice {
+					t.Errorf("got notice %v, want %v (output %q)", got, scenario.wantNotice, buf.String())
+				}
+			})
 		}
 	})
 
@@ -86,7 +111,7 @@ func TestCheckVersion(t *testing.T) {
 		t.Setenv(envir.DevboxLatestVersion, "0.4.8")
 
 		buf := new(bytes.Buffer)
-		CheckVersion(buf, "devbox shell")
+		CheckVersion(buf, "devbox shell", nil)
 		if buf.String() != "" {
 			t.Errorf("expected empty string, got %q", buf.String())
 		}
@@ -101,7 +126,7 @@ func TestCheckVersion(t *testing.T) {
 		t.Setenv(envir.LauncherVersion, "v0.1.0")
 
 		buf := new(bytes.Buffer)
-		CheckVersion(buf, "devbox shell")
+		CheckVersion(buf, "devbox shell", nil)
 		if buf.String() != "" {
 			t.Errorf("expected empty string, got %q", buf.String())
 		}
@@ -117,7 +142,7 @@ func TestCheckVersion(t *testing.T) {
 				t.Setenv(envir.LauncherVersion, "v0.1.0")
 
 				buf := new(bytes.Buffer)
-				CheckVersion(buf, cmdPath)
+				CheckVersion(buf, cmdPath, nil)
 				if buf.String() != "" {
 					t.Errorf("expected empty string, got %q", buf.String())
 				}
