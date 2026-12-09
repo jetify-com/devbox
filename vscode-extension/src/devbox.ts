@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 
 // Root of the Devbox documentation site. Every docs link the extension opens is
 // built from this, so when the docs move only this line needs to change.
-const DOCS_BASE_URL = 'https://www.jetify.com/docs/docs/devbox';
+const DOCS_BASE_URL = 'https://www.jetify.com/docs/devbox';
 
 
 interface Message {
