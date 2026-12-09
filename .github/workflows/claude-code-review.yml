@@ -24,7 +24,14 @@ jobs:
     # authors anyway ("Workflow initiated by non-human actor"), which left a
     # red check on every release PR. A job skipped by `if` counts as passing
     # for required checks, so this never blocks auto-merge.
-    if: github.event.pull_request.user.login != format('{0}[bot]', vars.RELEASE_APP_SLUG)
+    #
+    # Also skip Dependabot PRs. When dependabot-vendor-hash.yml pushes a
+    # vendor-hash fix to one, the release bot's push fires `synchronize`, and
+    # claude-code-action fails with "A bot acted on this pull request, but its
+    # author does not have write access" because dependabot[bot] is the author.
+    if: >-
+      github.event.pull_request.user.login != format('{0}[bot]', vars.RELEASE_APP_SLUG) &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
 
     runs-on: ubuntu-latest
     permissions:
