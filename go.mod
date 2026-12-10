@@ -10,13 +10,13 @@ require (
 	github.com/briandowns/spinner v1.23.2
 	github.com/creack/pty v1.1.24
 	github.com/denisbrodbeck/machineid v1.0.1
-	github.com/f1bonacc1/process-compose v1.122.0
+	github.com/f1bonacc1/process-compose v1.124.0
 	github.com/fatih/color v1.19.0
 	github.com/getsentry/sentry-go v0.50.0
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/go-envparse v0.1.0
-	github.com/jedib0t/go-pretty/v6 v6.9.4
+	github.com/jedib0t/go-pretty/v6 v6.9.5
 	github.com/joho/godotenv v1.5.1
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mholt/archives v0.1.5
