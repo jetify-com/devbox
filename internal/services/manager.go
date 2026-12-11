@@ -389,23 +389,21 @@ func GetProcessManagerPort(projectDir string) (int, error) {
 }
 
 func lockFile(file *os.File) error {
-	lockResult := make(chan error)
-
-	go func() {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
-		lockResult <- err
-	}()
-
-	select {
-	case err := <-lockResult:
-		if err != nil {
+	const retryInterval = 50 * time.Millisecond
+	fd := int(file.Fd())
+	deadline := time.Now().Add(fileLockTimeout)
+	for time.Now().Before(deadline) {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		switch err {
+		case nil:
+			return nil
+		case syscall.EWOULDBLOCK, syscall.EINTR:
+			time.Sleep(min(retryInterval, time.Until(deadline)))
+		default:
 			file.Close()
 			return fmt.Errorf("failed to lock file: %w", err)
 		}
-		return nil
-
-	case <-time.After(fileLockTimeout):
-		file.Close()
-		return fmt.Errorf("process-compose file lock timed out after %d seconds", fileLockTimeout/time.Second)
 	}
+	file.Close()
+	return fmt.Errorf("process-compose file lock timed out after %d seconds", fileLockTimeout/time.Second)
 }
