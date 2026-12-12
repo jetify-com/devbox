@@ -53,7 +53,6 @@ var commandSkipList = []string{
 	"devbox global shellenv",
 	"devbox shellenv",
 	"devbox version update",
-	"devbox log",
 }
 
 // CheckVersion checks the launcher and binary versions and prints a notice if
@@ -61,7 +60,12 @@ var commandSkipList = []string{
 //
 // It will set the checkVersionEnvName to indicate that the version check was done.
 // Callers should call ClearEnvVar after their work is done.
-func CheckVersion(w io.Writer, commandPath string) {
+//
+// The notice about a new devbox binary is skipped when isPinned reports that
+// the project pins its devbox version with devbox_version, since the project
+// chose that version on purpose and updating would move it off the pin.
+// isPinned is only called when that notice would be printed, and may be nil.
+func CheckVersion(w io.Writer, commandPath string, isPinned func() bool) {
 	if isDevBuild {
 		return
 	}
@@ -93,7 +97,7 @@ func CheckVersion(w io.Writer, commandPath string) {
 
 	// check devbox CLI version
 	devboxNotice := devboxVersionNotice()
-	if devboxNotice != "" {
+	if devboxNotice != "" && (isPinned == nil || !isPinned()) {
 		ux.Finfo(w, devboxNotice)
 	}
 
