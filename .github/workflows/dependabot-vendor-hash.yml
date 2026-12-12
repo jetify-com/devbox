@@ -1,0 +1,93 @@
+name: dependabot-vendor-hash
+# Keeps ./vendor-hash in step with go.mod/go.sum on Dependabot Go PRs.
+#
+# flake.nix reads ./vendor-hash as buildGoModule's vendorHash. Dependabot bumps
+# go.mod/go.sum but not vendor-hash, so the flake's go-modules derivation fails
+# with a fixed-output hash mismatch. That breaks "Test Flake Build" and every
+# testscript that builds devbox from this checkout through a flake (the Python
+# glibc-patch tests, the pip/pipenv/poetry examples, ...).
+#
+# This job recomputes the hash with `devbox run update-hash` and, if it changed,
+# pushes a commit to the Dependabot branch. The push uses a GitHub App token
+# rather than GITHUB_TOKEN because:
+#   - on Dependabot-triggered runs GITHUB_TOKEN is read-only, and
+#   - pushes made with GITHUB_TOKEN don't trigger workflows, so cli-tests would
+#     never rerun on the fixed commit.
+#
+# Setup (one time): Dependabot-triggered runs only see *Dependabot* secrets, not
+# Actions or environment secrets. Add these under Settings > Secrets and
+# variables > Dependabot:
+#   DEPENDABOT_APP_ID           App ID of a GitHub App installed on this repo
+#   DEPENDABOT_APP_PRIVATE_KEY  that App's private key
+# The App needs "Contents: read and write" on this repository.
+#
+# Safety: this runs on `pull_request` (not `pull_request_target`), only for PRs
+# Dependabot opened from a branch in this repo, and only runs `go mod vendor`
+# and `nix hash path`, which download module sources and hash them without
+# executing any of their code.
+#
+# After the App pushes, Dependabot stops rebasing the PR on its own. Commenting
+# `@dependabot rebase` still works: it force-pushes over the fix, and this
+# workflow runs again and re-adds it.
+
+on:
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-vendor-hash-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  update-vendor-hash:
+    # github.actor (not the PR author) so the App's own push, which retriggers
+    # this workflow, doesn't loop.
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Mint App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.DEPENDABOT_APP_ID }}
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+
+      - name: Check out the Dependabot branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Install devbox
+        uses: jetify-com/devbox-install-action@v0.16.0
+        with:
+          enable-cache: true
+
+      - name: Recompute vendor-hash
+        run: devbox run update-hash
+
+      - name: Commit and push if changed
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if git diff --quiet -- vendor-hash; then
+            echo "vendor-hash is already up to date."
+            exit 0
+          fi
+          git diff -- vendor-hash
+          user_id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git add vendor-hash
+          git commit -m "chore(nix): update vendor-hash for Go module bump"
+          git push origin "HEAD:${HEAD_REF}"
