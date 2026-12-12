@@ -15,13 +15,11 @@ import (
 	"sort"
 	"strings"
 	"text/template"
-	"time"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/pkg/errors"
 	"go.jetify.com/devbox/internal/devbox/devopt"
 	"go.jetify.com/devbox/internal/shellgen"
-	"go.jetify.com/devbox/internal/telemetry"
 
 	"go.jetify.com/devbox/internal/envir"
 	"go.jetify.com/devbox/internal/nix"
@@ -63,9 +61,6 @@ type DevboxShell struct {
 	userShellrcPath string
 
 	historyFile string
-
-	// shellStartTime is the unix timestamp for when the command was invoked
-	shellStartTime time.Time
 }
 
 type ShellOption func(*DevboxShell)
@@ -91,7 +86,7 @@ func (d *Devbox) newShell(envOpts devopt.EnvOptions, opts ...ShellOption) (*Devb
 // shellPath returns the path to a shell binary, or error if none found.
 func (d *Devbox) shellPath(envOpts devopt.EnvOptions) (path string, err error) {
 	defer func() {
-		if err != nil {
+		if err == nil {
 			path = filepath.Clean(path)
 		}
 	}()
@@ -163,7 +158,7 @@ func initShellBinaryFields(path string) *DevboxShell {
 	case "fish":
 		shell.name = shFish
 		shell.userShellrcPath = fishConfig()
-	case "dash", "ash", "shell":
+	case "dash", "ash", "sh":
 		shell.name = shPosix
 		shell.userShellrcPath = os.Getenv(envir.Env)
 
@@ -194,12 +189,6 @@ func WithEnvVariables(envVariables map[string]string) ShellOption {
 func WithProjectDir(projectDir string) ShellOption {
 	return func(s *DevboxShell) {
 		s.projectDir = projectDir
-	}
-}
-
-func WithShellStartTime(t time.Time) ShellOption {
-	return func(s *DevboxShell) {
-		s.shellStartTime = t
 	}
 }
 
@@ -245,7 +234,7 @@ func (s *DevboxShell) Run() error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	slog.Debug("Executing shell %s with args: %v", s.binPath, cmd.Args)
+	slog.Debug("executing shell", "shell", s.binPath, "args", cmd.Args)
 	err = cmd.Run()
 
 	// If the error is an ExitError, this means the shell started up fine but there was
@@ -265,15 +254,17 @@ func (s *DevboxShell) Run() error {
 func (s *DevboxShell) shellRCOverrides(shellrc string) (extraEnv map[string]string, extraArgs []string) {
 	// Shells have different ways of overriding the shellrc, so we need to
 	// look at the name to know which env vars or args to set when launching the shell.
+	// Args and env values are passed directly to exec, so they must not be
+	// shell-quoted. Only fish's -C value is parsed as a shell command.
 	switch s.name {
 	case shBash:
-		extraArgs = []string{"--rcfile", shellescape.Quote(shellrc)}
+		extraArgs = []string{"--rcfile", shellrc}
 	case shZsh:
-		extraEnv = map[string]string{"ZDOTDIR": shellescape.Quote(filepath.Dir(shellrc))}
+		extraEnv = map[string]string{"ZDOTDIR": filepath.Dir(shellrc)}
 	case shKsh, shPosix:
-		extraEnv = map[string]string{"ENV": shellescape.Quote(shellrc)}
+		extraEnv = map[string]string{"ENV": shellrc}
 	case shFish:
-		extraArgs = []string{"-C", ". " + shellrc}
+		extraArgs = []string{"-C", ". " + shellescape.Quote(shellrc)}
 	}
 	return extraEnv, extraArgs
 }
@@ -321,7 +312,6 @@ func (s *DevboxShell) writeDevboxShellrc() (path string, err error) {
 		OriginalInit     string
 		OriginalInitPath string
 		HooksFilePath    string
-		ShellStartTime   string
 		HistoryFile      string
 		ExportEnv        string
 		ShellName        string
@@ -336,7 +326,6 @@ func (s *DevboxShell) writeDevboxShellrc() (path string, err error) {
 		OriginalInit:       string(bytes.TrimSpace(userShellrc)),
 		OriginalInitPath:   s.userShellrcPath,
 		HooksFilePath:      shellgen.ScriptPath(s.projectDir, shellgen.HooksFilename),
-		ShellStartTime:     telemetry.FormatShellStart(s.shellStartTime),
 		HistoryFile:        strings.TrimSpace(s.historyFile),
 		ExportEnv:          exportify(s.devbox.stderr, s.env),
 		ShellName:          string(s.name),
@@ -420,7 +409,7 @@ func (s *DevboxShell) setupShellStartupFiles(shellSettingsDir string) {
 				continue
 			}
 			if err != nil {
-				slog.Debug("os.Stat error for %s is %v", userFile, err)
+				slog.Debug("os.Stat error", "file", userFile, "err", err)
 			}
 
 			fileNew := filepath.Join(shellSettingsDir, filename)

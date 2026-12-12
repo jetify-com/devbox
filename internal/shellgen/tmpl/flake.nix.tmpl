@@ -40,21 +40,18 @@
             {{- range $_, $pkg := .Packages }}
             {{- range $_, $output := $pkg.GetOutputsWithCache }}
             {{ if $output.CacheURI -}}
-            (builtins.trace "downloading {{ $pkg.Versioned }}" (builtins.fetchClosure {
-              {{/*
-                fetchClosure only supports http(s) caches and not s3 caches.
-                fetchClosureStore returns the http(s) cache the output was found
-                in (the public cache or a configured mirror via
-                DEVBOX_NIX_BINARY_CACHE), falling back to the default binary
-                cache for s3 caches. Since we pre-build everything, fetchClosure
-                will not actually fetch anything for an s3 cache and just use the
-                local version. This may break if the user somehow removes the
-                local store path.
-              */}}
-              fromStore = {{ fetchClosureStore $output.CacheURI | nixString }};
-              fromPath = "{{ $pkg.InputAddressedPathForOutput $output.Name }}";
-              inputAddressed = true;
-            }))
+            {{- /*
+              Reference the package by its store path instead of evaluating it
+              from nixpkgs. storePathExpr attaches the path's own store-path
+              context to the string, which is all mkShell needs to depend on
+              it. Devbox pre-builds every one of these paths, so Nix normally
+              finds it in the local store; if it has since been removed, Nix
+              substitutes it from the configured substituters.
+
+              This replaced builtins.fetchClosure, which needs an experimental
+              feature and which Lix removed in 2.95.
+            */ -}}
+            (builtins.trace "downloading {{ $pkg.Versioned }}" ({{ storePathExpr ($pkg.InputAddressedPathForOutput $output.Name) }}))
             {{- end }}
             {{- end }}
             {{- end }}

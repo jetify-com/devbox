@@ -30,7 +30,7 @@ mkdir -p "$XDG_CACHE_HOME"
 # Setting this env var is the same as passing --extra-conf to nix-installer.
 export NIX_INSTALLER_EXTRA_CONF="filter-syscalls = false
 sandbox = false
-experimental-features = nix-command flakes fetch-closure ca-derivations
+experimental-features = nix-command flakes ca-derivations
 use-xdg-base-directories = true"
 
 ./nix-installer install linux --no-confirm --logger full --init none
