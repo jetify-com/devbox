@@ -5,8 +5,11 @@ package boxcli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveEditorBinary(t *testing.T) {
@@ -74,4 +77,42 @@ func TestResolveEditorBinary(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDebugLogCreatesAndAppends(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir(".devbox", 0o755))
+	const logPath = ".devbox/extension.log"
+
+	logger := debugMode{}
+	logger.logToFile("disabled")
+	_, err := os.Stat(logPath)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	logger.enabled = true
+	logger.logToFile("first")
+	logger.logToFile("second")
+	content, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Regexp(t, `^\[[^\n]+ UTC\] first\n\[[^\n]+ UTC\] second\n$`, string(content))
+}
+
+func TestDebugLogOpenFailure(t *testing.T) {
+	const childEnv = "DEVBOX_TEST_DEBUG_LOG_OPEN_FAILURE"
+	if os.Getenv(childEnv) == "1" {
+		logger := debugMode{enabled: true}
+		logger.logToFile("unwritable")
+		return
+	}
+
+	project := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".devbox", "extension.log"), 0o755))
+	testBinary, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), testBinary, "-test.run=^TestDebugLogOpenFailure$")
+	cmd.Dir = project
+	cmd.Env = append(cmd.Environ(), childEnv+"=1", "DEVBOX_DEBUG=0")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "extension.log")
 }

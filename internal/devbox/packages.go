@@ -6,7 +6,6 @@ package devbox
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/pkg/errors"
 	"github.com/samber/lo"
 	"go.jetify.com/devbox/internal/devbox/devopt"
-	"go.jetify.com/devbox/internal/devconfig"
 	"go.jetify.com/devbox/internal/devconfig/configfile"
 	"go.jetify.com/devbox/internal/devpkg"
 	"go.jetify.com/devbox/internal/devpkg/pkgtype"
@@ -32,6 +30,7 @@ import (
 	"go.jetify.com/devbox/internal/debug"
 	"go.jetify.com/devbox/internal/nix"
 	"go.jetify.com/devbox/internal/plugin"
+	"go.jetify.com/devbox/internal/searcher"
 	"go.jetify.com/devbox/internal/ux"
 )
 
@@ -63,7 +62,9 @@ func (d *Devbox) Outdated(ctx context.Context) (map[string]UpdateVersion, error)
 			continue
 		}
 		existingLockPackage := lockfile.Packages[pkg.Raw]
-		if lockPackage.Version == existingLockPackage.Version {
+		// Packages that aren't locked yet will be locked to the latest version
+		// on the next install, so they aren't outdated.
+		if existingLockPackage == nil || lockPackage.Version == existingLockPackage.Version {
 			continue
 		}
 
@@ -83,6 +84,40 @@ func (d *Devbox) Add(ctx context.Context, pkgsNames []string, opts devopt.AddOpt
 	ctx, task := trace.NewTask(ctx, "devboxAdd")
 	defer task.End()
 
+	added, err := d.addToConfig(ctx, pkgsNames, opts)
+	if err != nil {
+		return err
+	}
+
+	if err := d.ensureStateIsUpToDate(ctx, install); err != nil {
+		return usererr.WithUserMessage(err, "There was an error installing nix packages")
+	}
+
+	if err := d.saveCfg(); err != nil {
+		return err
+	}
+
+	return d.printPostAddMessage(ctx, added.pkgs, added.unchangedPackageNames, opts)
+}
+
+// addedPackages is what addToConfig added, for printPostAddMessage.
+type addedPackages struct {
+	pkgs                  []*devpkg.Package
+	unchangedPackageNames []string
+	// addedNames are the names written to the config.
+	addedNames []string
+	opts       devopt.AddOpts
+}
+
+// addToConfig validates `pkgsNames` and adds them to the in-memory config,
+// replacing any package with the same canonical name. It does not install
+// anything or save the config; callers run ensureStateIsUpToDate and saveCfg
+// once after all config changes are made.
+func (d *Devbox) addToConfig(
+	ctx context.Context,
+	pkgsNames []string,
+	opts devopt.AddOpts,
+) (*addedPackages, error) {
 	// Track which packages had no changes so we can report that to the user.
 	unchangedPackageNames := []string{}
 
@@ -97,7 +132,8 @@ func (d *Devbox) Add(ctx context.Context, pkgsNames []string, opts devopt.AddOpt
 	existingPackageNames := lo.Map(
 		d.cfg.Root.TopLevelPackages(), func(p configfile.Package, _ int) string {
 			return p.VersionedName()
-		})
+		},
+	)
 	for _, pkg := range pkgs {
 		// If exact versioned package is already in the config, we can skip the
 		// next loop that only deals with newPackages.
@@ -107,18 +143,6 @@ func (d *Devbox) Add(ctx context.Context, pkgsNames []string, opts devopt.AddOpt
 			unchangedPackageNames = append(unchangedPackageNames, pkg.Versioned())
 			ux.Finfof(d.stderr, "Package %q already in devbox.json\n", pkg.Versioned())
 			continue
-		}
-
-		// On the other hand, if there's a package with same canonical name, replace
-		// it. Ignore error (which is either missing or more than one). We search by
-		// CanonicalName so any legacy or versioned packages will be removed if they
-		// match.
-		found, _ := d.findPackageByName(pkg.CanonicalName())
-		if found != nil {
-			ux.Finfof(d.stderr, "Replacing package %q in devbox.json\n", found.Raw)
-			if err := d.Remove(ctx, found.Raw); err != nil {
-				return err
-			}
 		}
 
 		// validate that the versioned package exists in the search endpoint.
@@ -132,10 +156,24 @@ func (d *Devbox) Add(ctx context.Context, pkgsNames []string, opts devopt.AddOpt
 			// about not building on the current system, since user's can continue
 			// via --exclude-platform flag.
 			packageNameForConfig = pkg.Versioned()
+		} else if errors.Is(err, searcher.ErrUnavailable) {
+			// Search kept failing even after retries, so we don't know whether the
+			// package exists. Don't silently fall back to nixpkgs (which would drop
+			// the version); tell the user and show how to opt into it.
+			return nil, d.searchUnavailableError(pkg, err)
+		} else if errors.Is(err, nix.ErrPackageNotFound) &&
+			versionedPkg.IsDevboxPackage &&
+			!strings.Contains(pkg.CanonicalName(), ".") {
+			// Heuristic: search indexes top-level nixpkgs packages, so falling
+			// back to nixpkgs (which requires a slow download) won't find it
+			// either. Nested attribute paths (e.g. stdenv.cc.cc.lib, openssl.dev,
+			// python3Packages.requests) are not all indexed, so those still fall
+			// back below.
+			return nil, packageNotFoundError(pkg)
 		} else if !versionedPkg.IsDevboxPackage {
 			// This means it didn't validate and we don't want to fallback to legacy
 			// Just propagate the error.
-			return err
+			return nil, err
 		} else {
 			installable := flake.Installable{
 				Ref:      d.lockfile.Stdenv(),
@@ -145,7 +183,23 @@ func (d *Devbox) Add(ctx context.Context, pkgsNames []string, opts devopt.AddOpt
 			if err != nil {
 				// This means it looked like a devbox package or attribute path, but we
 				// could not find it in search or in the legacy nixpkgs path.
-				return usererr.New("Package %s not found", pkg.Raw)
+				return nil, packageNotFoundError(pkg)
+			}
+		}
+
+		// On the other hand, if there's a package with same canonical name, replace
+		// it. Ignore error (which is either missing or more than one). We search by
+		// CanonicalName so any legacy or versioned packages will be removed if they
+		// match. This happens after validation so that a failed lookup (e.g. search
+		// is down) doesn't leave the existing package removed.
+		found, _ := d.findPackageByName(pkg.CanonicalName())
+		if found != nil {
+			ux.Finfof(d.stderr, "Replacing package %q in devbox.json\n", found.Raw)
+			if err := d.removeFromConfig(found.Raw); err != nil {
+				return nil, err
+			}
+			if found.Raw == packageNameForConfig {
+				d.forgetLockEntry(found.Raw)
 			}
 		}
 
@@ -156,46 +210,82 @@ func (d *Devbox) Add(ctx context.Context, pkgsNames []string, opts devopt.AddOpt
 
 	// Options must be set before ensureStateIsUpToDate. See comment in function
 	if err := d.setPackageOptions(addedPackageNames, opts); err != nil {
-		return err
+		return nil, err
 	}
 
-	if err := d.ensureStateIsUpToDate(ctx, install); err != nil {
-		return usererr.WithUserMessage(err, "There was an error installing nix packages")
-	}
+	return &addedPackages{
+		pkgs:                  pkgs,
+		unchangedPackageNames: unchangedPackageNames,
+		addedNames:            addedPackageNames,
+		opts:                  opts,
+	}, nil
+}
 
-	if err := d.saveCfg(); err != nil {
-		return err
-	}
+func packageNotFoundError(pkg *devpkg.Package) error {
+	return usererr.New(
+		"Package %q not found. To search for packages, use `devbox search %s`",
+		pkg.Raw, pkg.CanonicalName(),
+	)
+}
 
-	return d.printPostAddMessage(ctx, pkgs, unchangedPackageNames, opts)
+func (d *Devbox) searchUnavailableError(pkg *devpkg.Package, err error) error {
+	name := pkg.CanonicalName()
+	if name == "" {
+		name = pkg.Raw
+	}
+	// Pin to the project's nixpkgs revision, but drop the narHash and
+	// lastModified query params so the suggested command is readable.
+	ref := d.lockfile.Stdenv()
+	ref.NARHash = ""
+	ref.LastModified = 0
+	installable := flake.Installable{Ref: ref, AttrPath: name}
+	msg := fmt.Sprintf(
+		"Failed to look up package %q: the Devbox search service is unavailable. "+
+			"Please try again later.\n\n"+
+			"Do you want to install it directly from nixpkgs instead? Run:\n\n"+
+			"    devbox add %s\n",
+		pkg.Raw, installable,
+	)
+	if _, version, ok := searcher.ParseVersionedPackage(pkg.Raw); ok && version != "latest" {
+		// The user asked for a specific version, which nixpkgs can't pin.
+		msg += fmt.Sprintf("\nThis installs the version of %s in that nixpkgs revision, "+
+			"which may not match %q.\n", name, pkg.Raw)
+	}
+	return usererr.WithUserMessage(err, "%s", msg)
 }
 
 func (d *Devbox) setPackageOptions(pkgs []string, opts devopt.AddOpts) error {
 	for _, pkg := range pkgs {
 		if err := d.cfg.PackageMutator().AddPlatforms(
-			d.stderr, pkg, opts.Platforms); err != nil {
+			d.stderr, pkg, opts.Platforms,
+		); err != nil {
 			return err
 		}
 		if err := d.cfg.PackageMutator().ExcludePlatforms(
-			d.stderr, pkg, opts.ExcludePlatforms); err != nil {
+			d.stderr, pkg, opts.ExcludePlatforms,
+		); err != nil {
 			return err
 		}
 		if err := d.cfg.PackageMutator().SetDisablePlugin(
-			pkg, opts.DisablePlugin); err != nil {
+			pkg, opts.DisablePlugin,
+		); err != nil {
 			return err
 		}
 		if opts.Patch != "" {
 			if err := d.cfg.PackageMutator().SetPatch(
-				pkg, configfile.PatchMode(opts.Patch)); err != nil {
+				pkg, configfile.PatchMode(opts.Patch),
+			); err != nil {
 				return err
 			}
 		}
 		if err := d.cfg.PackageMutator().SetOutputs(
-			d.stderr, pkg, opts.Outputs); err != nil {
+			d.stderr, pkg, opts.Outputs,
+		); err != nil {
 			return err
 		}
 		if err := d.cfg.PackageMutator().SetAllowInsecure(
-			d.stderr, pkg, opts.AllowInsecure); err != nil {
+			d.stderr, pkg, opts.AllowInsecure,
+		); err != nil {
 			return err
 		}
 	}
@@ -214,7 +304,8 @@ func (d *Devbox) printPostAddMessage(
 			ctx,
 			input,
 			d.projectDir,
-			false /*markdown*/); err != nil {
+			false, /*markdown*/
+		); err != nil {
 			return err
 		} else if readme != "" {
 			fmt.Fprintf(d.stderr, "%s\n", readme)
@@ -239,12 +330,30 @@ func (d *Devbox) Remove(ctx context.Context, pkgs ...string) error {
 	ctx, task := trace.NewTask(ctx, "devboxRemove")
 	defer task.End()
 
-	packagesToUninstall := []string{}
+	if err := d.removeFromConfig(pkgs...); err != nil {
+		return err
+	}
+
+	// this will clean up the now-extra package from nix profile and the lockfile
+	if err := d.ensureStateIsUpToDate(ctx, uninstall); err != nil {
+		return err
+	}
+
+	return d.saveCfg()
+}
+
+// removeFromConfig removes `pkgs` from the in-memory config and cleans up
+// their plugin files. It does not uninstall anything or save the config;
+// callers run ensureStateIsUpToDate and saveCfg once after all config changes
+// are made. Lockfile entries are left for lock.File.Tidy, which keeps ones
+// still used by includes.
+func (d *Devbox) removeFromConfig(pkgs ...string) error {
+	removed := []string{}
 	missingPkgs := []string{}
 	for _, pkg := range lo.Uniq(pkgs) {
 		found, _ := d.findPackageByName(pkg)
 		if found != nil {
-			packagesToUninstall = append(packagesToUninstall, found.Raw)
+			removed = append(removed, found.Raw)
 			d.cfg.PackageMutator().Remove(found.Raw)
 		} else {
 			missingPkgs = append(missingPkgs, pkg)
@@ -259,16 +368,16 @@ func (d *Devbox) Remove(ctx context.Context, pkgs ...string) error {
 		)
 	}
 
-	if err := plugin.Remove(d.projectDir, packagesToUninstall); err != nil {
-		return err
-	}
+	return plugin.Remove(d.projectDir, removed)
+}
 
-	// this will clean up the now-extra package from nix profile and the lockfile
-	if err := d.ensureStateIsUpToDate(ctx, uninstall); err != nil {
-		return err
-	}
-
-	return d.saveCfg()
+// forgetLockEntry drops pkg's lockfile entry so that a package removed and
+// re-added under the same name (e.g. a legacy package that falls back to
+// nixpkgs on update) is resolved fresh instead of reusing its old revision.
+// Only use it for such replacements: a plain removal must leave the entry for
+// lock.File.Tidy, which keeps entries still needed by includes.
+func (d *Devbox) forgetLockEntry(pkg string) {
+	delete(d.lockfile.Packages, pkg)
 }
 
 // installMode is an enum for helping with ensureStateIsUpToDate implementation
@@ -299,10 +408,17 @@ func (d *Devbox) ensureStateIsUpToDate(ctx context.Context, mode installMode) er
 	defer trace.StartRegion(ctx, "devboxEnsureStateIsUpToDate").End()
 	defer debug.FunctionTimer().End()
 
-	upToDate, err := d.lockfile.IsUpToDateAndInstalled(isFishShell())
+	if mode != ensure {
+		// The caller changed the config, so a cached status is stale.
+		d.invalidateStateStatus()
+	}
+	// This function changes the state, so drop the status when it returns.
+	defer d.invalidateStateStatus()
+	status, err := d.stateStatus()
 	if err != nil {
 		return err
 	}
+	upToDate := status == lock.StateUpToDate
 
 	// if mode is install or uninstall, then we need to compute some state
 	// like updating the flake or installing packages locally, so must continue
@@ -310,6 +426,15 @@ func (d *Devbox) ensureStateIsUpToDate(ctx context.Context, mode installMode) er
 	if mode == ensure {
 		// if mode is ensure and we are up to date, then we can skip the rest
 		if upToDate {
+			return nil
+		}
+		// Only env, init_hook, scripts, etc. changed. The Nix environment
+		// is still valid, so skip installing packages and recomputing it.
+		if status == lock.StateNonNixStale {
+			if err := d.refreshNonNixState(ctx); err != nil {
+				return err
+			}
+			d.warnIfEnvIsStale(ctx)
 			return nil
 		}
 		ux.Finfof(d.stderr, "Ensuring packages are installed.\n")
@@ -338,10 +463,20 @@ func (d *Devbox) ensureStateIsUpToDate(ctx context.Context, mode installMode) er
 		}
 	}
 
+	if !upToDate {
+		d.warnIfEnvIsStale(ctx)
+	}
+
+	return d.updateLockfile(mode, recomputeState)
+}
+
+// warnIfEnvIsStale warns that the current shell's environment is out of date.
+// It should be called after the project state changed.
+func (d *Devbox) warnIfEnvIsStale(ctx context.Context) {
 	// If we're in a devbox shell (global or project), then the environment might
 	// be out of date after the user installs something. If have direnv active
 	// it should reload automatically so we don't need to refresh.
-	if d.IsEnvEnabled() && !upToDate && !d.IsDirenvActive() {
+	if d.IsEnvEnabled() && !d.IsDirenvActive() {
 		ux.FHidableWarning(
 			ctx,
 			d.stderr,
@@ -349,13 +484,48 @@ func (d *Devbox) ensureStateIsUpToDate(ctx context.Context, mode installMode) er
 			d.RefreshAliasOrCommand(),
 		)
 	}
+}
 
-	return d.updateLockfile(recomputeState)
+// refreshNonNixState brings the project state up to date when only inputs
+// that don't affect the Nix environment changed (lock.StateNonNixStale). The
+// generated flake, the print-dev-env cache and the nix profile are still
+// valid, so this skips all Nix work. It rewrites the scripts and init hook
+// files and saves the new state hashes. Env vars, env_from and aliases need no
+// work here because they are read from the config every time the environment
+// is computed.
+func (d *Devbox) refreshNonNixState(ctx context.Context) error {
+	defer trace.StartRegion(ctx, "devboxRefreshNonNixState").End()
+	defer debug.FunctionTimer().End()
+	slog.Debug("only non-nix inputs changed, skipping nix environment recompute")
+
+	if err := shellgen.WriteScriptsToFiles(d); err != nil {
+		return err
+	}
+	return d.saveStateHashFile()
+}
+
+// saveStateHashFile records the current inputs in .devbox/state.json so that
+// later commands know the state is up to date.
+func (d *Devbox) saveStateHashFile() error {
+	configHash, err := d.ConfigHash()
+	if err != nil {
+		return err
+	}
+	nixConfigHash, err := d.NixConfigHash()
+	if err != nil {
+		return err
+	}
+	return lock.UpdateAndSaveStateHashFile(lock.UpdateStateHashFileArgs{
+		ProjectDir:    d.projectDir,
+		ConfigHash:    configHash,
+		NixConfigHash: nixConfigHash,
+		IsFish:        isFishShell(),
+	})
 }
 
 // updateLockfile will ensure devbox.lock is up to date with the current state of the project.update
 // If recomputeState is true, then we will also update the state.json file.
-func (d *Devbox) updateLockfile(recomputeState bool) error {
+func (d *Devbox) updateLockfile(mode installMode, recomputeState bool) error {
 	// Ensure we clean out packages that are no longer needed.
 	d.lockfile.Tidy()
 
@@ -366,9 +536,11 @@ func (d *Devbox) updateLockfile(recomputeState bool) error {
 		}
 	}
 
-	// Update plugin versions in lockfile.
+	// Update plugin versions in lockfile. In ensure mode (shell, run, install)
+	// only fill in missing versions; changing an existing version is left to
+	// commands that are expected to modify the lockfile (add, rm, update).
 	for _, pluginConfig := range d.Config().IncludedPluginConfigs() {
-		if err := d.PluginManager().UpdateLockfileVersion(pluginConfig); err != nil {
+		if err := d.PluginManager().UpdateLockfileVersion(pluginConfig, mode != ensure); err != nil {
 			return err
 		}
 	}
@@ -382,15 +554,7 @@ func (d *Devbox) updateLockfile(recomputeState bool) error {
 	// If not, we leave the local.lock in a stale state, so that state is recomputed
 	// on the next ensureStateIsUpToDate call with mode=ensure.
 	if recomputeState {
-		configHash, err := d.ConfigHash()
-		if err != nil {
-			return err
-		}
-		return lock.UpdateAndSaveStateHashFile(lock.UpdateStateHashFileArgs{
-			ProjectDir: d.projectDir,
-			ConfigHash: configHash,
-			IsFish:     isFishShell(),
-		})
+		return d.saveStateHashFile()
 	}
 	return nil
 }
@@ -503,17 +667,6 @@ func (d *Devbox) installNixPackagesToStore(ctx context.Context, mode installMode
 		return err
 	}
 
-	// --no-link to avoid generating the result objects
-	flags := []string{"--no-link"}
-	if mode == update {
-		flags = append(flags, "--refresh")
-	}
-
-	args := &nix.BuildArgs{
-		Flags:  flags,
-		Writer: d.stderr,
-	}
-
 	packageNames := lo.Map(
 		packages,
 		func(p *devpkg.Package, _ int) string { return p.Raw },
@@ -524,32 +677,52 @@ func (d *Devbox) installNixPackagesToStore(ctx context.Context, mode installMode
 		strings.Join(packageNames, ", "),
 	)
 
-	installables := map[bool][]string{false: {}, true: {}}
+	// Group installables by the flags they need. Only packages whose lockfile
+	// entry changed in this update are built with --refresh; the rest are
+	// just missing from the store and don't need to bypass nix's caches.
+	type buildGroup struct {
+		allowInsecure bool
+		refresh       bool
+	}
+	installables := map[buildGroup][]string{}
 	for _, pkg := range packages {
 		pkgInstallables, err := pkg.Installables()
 		if err != nil {
 			return err
 		}
-		installables[pkg.HasAllowInsecure()] = append(
-			installables[pkg.HasAllowInsecure()],
-			pkgInstallables...,
-		)
+		group := buildGroup{
+			allowInsecure: pkg.HasAllowInsecure(),
+			refresh:       mode == update && d.isBeingUpdated(pkg),
+		}
+		installables[group] = append(installables[group], pkgInstallables...)
 	}
 
-	for allowInsecure, installables := range installables {
-		if len(installables) == 0 {
-			continue
+	// Iterate in a fixed order so builds are deterministic.
+	for _, refresh := range []bool{false, true} {
+		for _, allowInsecure := range []bool{false, true} {
+			group := buildGroup{allowInsecure: allowInsecure, refresh: refresh}
+			if len(installables[group]) == 0 {
+				continue
+			}
+			// --no-link to avoid generating the result objects
+			flags := []string{"--no-link"}
+			if refresh {
+				flags = append(flags, "--refresh")
+			}
+			eventStart := time.Now()
+			err = nix.Build(ctx, &nix.BuildArgs{
+				AllowInsecure: allowInsecure,
+				Flags:         flags,
+				Writer:        d.stderr,
+			}, installables[group]...)
+			if err != nil {
+				return err
+			}
+			telemetry.Event(telemetry.EventNixBuildSuccess, telemetry.Metadata{
+				EventStart: eventStart,
+				Packages:   packageNames,
+			})
 		}
-		eventStart := time.Now()
-		args.AllowInsecure = allowInsecure
-		err = nix.Build(ctx, args, installables...)
-		if err != nil {
-			return err
-		}
-		telemetry.Event(telemetry.EventNixBuildSuccess, telemetry.Metadata{
-			EventStart: eventStart,
-			Packages:   packageNames,
-		})
 	}
 
 	return nil
@@ -566,33 +739,20 @@ func (d *Devbox) packagesToInstallInStore(ctx context.Context, mode installMode)
 
 	// Second, check which packages are not in the nix store
 	packagesToInstall := []*devpkg.Package{}
-	storePathsForPackage := map[*devpkg.Package][]string{}
+	packagesToCheck := []*devpkg.Package{}
 	for _, pkg := range packages {
 		if mode == update && d.isBeingUpdated(pkg) {
 			packagesToInstall = append(packagesToInstall, pkg)
-			continue
-		}
-		var err error
-		storePathsForPackage[pkg], err = pkg.GetStorePaths(ctx, d.stderr)
-		if err != nil {
-			return nil, err
+		} else {
+			packagesToCheck = append(packagesToCheck, pkg)
 		}
 	}
 
-	// Batch this for perf
-	storePathMap, err := nix.StorePathsAreInStore(ctx, lo.Flatten(lo.Values(storePathsForPackage)))
+	notInStore, err := devpkg.PackagesNotInStore(ctx, d.stderr, packagesToCheck)
 	if err != nil {
 		return nil, err
 	}
-
-	for pkg, storePaths := range storePathsForPackage {
-		for _, storePath := range storePaths {
-			if !storePathMap[storePath] {
-				packagesToInstall = append(packagesToInstall, pkg)
-				break
-			}
-		}
-	}
+	packagesToInstall = append(packagesToInstall, notInStore...)
 
 	return lo.Uniq(packagesToInstall), nil
 }
@@ -611,13 +771,13 @@ func (d *Devbox) isBeingUpdated(pkg *devpkg.Package) bool {
 //
 // NOTE: ideally, this function would be in devconfig, but it leads to an import cycle with devpkg, so
 // leaving in this "top-level" devbox package where we can import devconfig, devpkg and lock.
-func (d *Devbox) moveAllowInsecureFromLockfile(writer io.Writer, lockfile *lock.File, cfg *devconfig.Config) error {
-	if !lockfile.HasAllowInsecurePackages() {
+func (d *Devbox) moveAllowInsecureFromLockfile() error {
+	if !d.lockfile.HasAllowInsecurePackages() {
 		return nil
 	}
 
 	insecurePackages := []string{}
-	for name, pkg := range lockfile.Packages {
+	for name, pkg := range d.lockfile.Packages {
 		if pkg.AllowInsecure {
 			insecurePackages = append(insecurePackages, name)
 		}
@@ -626,12 +786,12 @@ func (d *Devbox) moveAllowInsecureFromLockfile(writer io.Writer, lockfile *lock.
 
 	// Set the devbox.json packages to allow_insecure
 	for _, versionedName := range insecurePackages {
-		pkg := devpkg.PackageFromStringWithDefaults(versionedName, lockfile)
+		pkg := devpkg.PackageFromStringWithDefaults(versionedName, d.lockfile)
 		storeName, err := pkg.StoreName()
 		if err != nil {
 			return fmt.Errorf("failed to get package's store name for package %q with error %w", versionedName, err)
 		}
-		if err := cfg.PackageMutator().SetAllowInsecure(writer, versionedName, []string{storeName}); err != nil {
+		if err := d.cfg.PackageMutator().SetAllowInsecure(d.stderr, versionedName, []string{storeName}); err != nil {
 			return fmt.Errorf("failed to set allow_insecure in devbox.json for package %q with error %w", versionedName, err)
 		}
 	}
@@ -641,12 +801,12 @@ func (d *Devbox) moveAllowInsecureFromLockfile(writer io.Writer, lockfile *lock.
 	}
 
 	// Now, clear it from the lockfile
-	if err := lockfile.Save(); err != nil {
+	if err := d.lockfile.Save(); err != nil {
 		return err
 	}
 
 	ux.Finfof(
-		writer,
+		d.stderr,
 		"Modernized the allow_insecure setting for package %q by moving it from devbox.lock to devbox.json. Please commit the changes.\n",
 		strings.Join(insecurePackages, ", "),
 	)
