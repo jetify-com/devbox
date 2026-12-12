@@ -83,7 +83,7 @@ func TestCleanWithConfigFlag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "devbox.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".envrc"), []byte("devbox\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".envrc"), []byte(`eval "$(devbox generate direnv --print-envrc)"\n`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
