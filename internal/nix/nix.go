@@ -13,10 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"runtime/trace"
 	"strings"
-	"time"
 
 	"github.com/pkg/errors"
 	"go.jetify.com/devbox/internal/boxcli/featureflag"
@@ -68,7 +66,9 @@ func (*NixInstance) PrintDevEnv(ctx context.Context, args *PrintDevEnvArgs) (*Pr
 		data, err = os.ReadFile(args.PrintDevEnvCachePath)
 		if err == nil {
 			if err := json.Unmarshal(data, &out); err != nil {
-				return nil, errors.WithStack(err)
+				// The cache may be truncated or corrupt, so recompute it.
+				slog.Debug("ignoring invalid print-dev-env cache", "err", err)
+				data, out = nil, PrintDevEnvOut{}
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, errors.WithStack(err)
@@ -156,7 +156,7 @@ func FlakeNixpkgs(commit string) string {
 }
 
 func ExperimentalFlags() []string {
-	options := []string{"nix-command", "flakes", "fetch-closure"}
+	options := []string{"nix-command", "flakes"}
 	return []string{
 		"--extra-experimental-features", "ca-derivations",
 		"--option", "experimental-features", strings.Join(options, " "),
@@ -263,38 +263,6 @@ func parseInsecurePackagesFromExitError(errorMsg string) []string {
 	}
 
 	return insecurePackages
-}
-
-var ErrUnknownServiceManager = errors.New("unknown service manager")
-
-func restartDaemon(ctx context.Context) error {
-	if runtime.GOOS != "darwin" {
-		err := fmt.Errorf("don't know how to restart nix daemon: %w", ErrUnknownServiceManager)
-		return &DaemonError{err: err}
-	}
-
-	cmd := exec.CommandContext(ctx, "launchctl", "bootout", "system", "/Library/LaunchDaemons/org.nixos.nix-daemon.plist")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return &DaemonError{
-			cmd:    cmd.String(),
-			stderr: out,
-			err:    fmt.Errorf("stop nix daemon: %w", err),
-		}
-	}
-	cmd = exec.CommandContext(ctx, "launchctl", "bootstrap", "system", "/Library/LaunchDaemons/org.nixos.nix-daemon.plist")
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		return &DaemonError{
-			cmd:    cmd.String(),
-			stderr: out,
-			err:    fmt.Errorf("start nix daemon: %w", err),
-		}
-	}
-
-	// TODO(gcurtis): poll for daemon to come back instead.
-	time.Sleep(2 * time.Second)
-	return nil
 }
 
 // FixInstallableArgs removes the narHash and lastModifiedDate query parameters

@@ -1,91 +1,110 @@
 {
   "lockfile_version": "1",
   "packages": {
-    "python310@latest": {
-      "last_modified": "2024-02-10T18:15:24Z",
-      "plugin_version": "0.0.3",
-      "resolved": "github:NixOS/nixpkgs/10b813040df67c4039086db0f6eaf65c536886c6#python310",
+    "github:NixOS/nixpkgs/nixpkgs-unstable": {
+      "last_modified": "2026-10-20T14:23:57Z",
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473?lastModified=1792506237&narHash=sha256-Q%2F8KLB6jNfpaUN1HAedE%2Fu%2FEt9feE%2FzYSsutBLKrCFk%3D"
+    },
+    "python313Packages.black": {
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473?narHash=sha256-Q%2F8KLB6jNfpaUN1HAedE%2Fu%2FEt9feE%2FzYSsutBLKrCFk%3D#python313Packages.black",
+      "source": "nixpkg"
+    },
+    "python313Packages.isort": {
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473?narHash=sha256-Q%2F8KLB6jNfpaUN1HAedE%2Fu%2FEt9feE%2FzYSsutBLKrCFk%3D#python313Packages.isort",
+      "source": "nixpkg"
+    },
+    "python313Packages.mypy": {
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473?narHash=sha256-Q%2F8KLB6jNfpaUN1HAedE%2Fu%2FEt9feE%2FzYSsutBLKrCFk%3D#python313Packages.mypy",
+      "source": "nixpkg"
+    },
+    "python313Packages.pylint": {
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473?narHash=sha256-Q%2F8KLB6jNfpaUN1HAedE%2Fu%2FEt9feE%2FzYSsutBLKrCFk%3D#python313Packages.pylint",
+      "source": "nixpkg"
+    },
+    "python@3.13": {
+      "last_modified": "2026-10-20T14:23:57Z",
+      "plugin_version": "0.0.5",
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473#python313",
       "source": "devbox-search",
-      "version": "3.10.13",
+      "version": "3.13.16",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/sjaac1kz2w3v11y46gb4qmm6haavn9l7-python3-3.10.13",
+              "path": "/nix/store/igbn577l0ylqad4ks9asxlprkjavfvg0-python3-3.13.16",
               "default": true
             }
           ],
-          "store_path": "/nix/store/sjaac1kz2w3v11y46gb4qmm6haavn9l7-python3-3.10.13"
+          "store_path": "/nix/store/igbn577l0ylqad4ks9asxlprkjavfvg0-python3-3.13.16"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/jizydgmn8vr8zfqkbjw7vdp7p8c0zirg-python3-3.10.13",
+              "path": "/nix/store/1mr1x2jzwwjl67qq90sbj01g7cj6g7vv-python3-3.13.16",
               "default": true
             },
             {
               "name": "debug",
-              "path": "/nix/store/id4zmd37pdbr4zbgaa052vndk40pshrn-python3-3.10.13-debug"
+              "path": "/nix/store/p1bspdz8glhzg52x67s6p5m6pp13rral-python3-3.13.16-debug"
             }
           ],
-          "store_path": "/nix/store/jizydgmn8vr8zfqkbjw7vdp7p8c0zirg-python3-3.10.13"
-        },
-        "x86_64-darwin": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/bv85yjjkmrc67yqc8a35qnl6h7z0a82g-python3-3.10.13",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/bv85yjjkmrc67yqc8a35qnl6h7z0a82g-python3-3.10.13"
+          "store_path": "/nix/store/1mr1x2jzwwjl67qq90sbj01g7cj6g7vv-python3-3.13.16"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/qjk5lc0c7spkxbqvyzmil58plrvlkvaj-python3-3.10.13",
+              "path": "/nix/store/4168xqs4l5jbfc7xyi9zrhdhszx0pnlb-python3-3.13.16",
               "default": true
             },
             {
               "name": "debug",
-              "path": "/nix/store/xcrklp0kskyldwb07dvy9aw1vysfil2c-python3-3.10.13-debug"
+              "path": "/nix/store/qfg3cmyffnqracdb08k7325z3i46m8jq-python3-3.13.16-debug"
             }
           ],
-          "store_path": "/nix/store/qjk5lc0c7spkxbqvyzmil58plrvlkvaj-python3-3.10.13"
+          "store_path": "/nix/store/4168xqs4l5jbfc7xyi9zrhdhszx0pnlb-python3-3.13.16"
         }
       }
     },
-    "python310Packages.black": {
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#python310Packages.black",
-      "source": "nixpkg"
-    },
-    "python310Packages.isort": {
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#python310Packages.isort",
-      "source": "nixpkg"
-    },
-    "python310Packages.mypy": {
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#python310Packages.mypy",
-      "source": "nixpkg"
-    },
-    "python310Packages.pip": {
-      "plugin_version": "0.0.2",
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#python310Packages.pip",
-      "source": "nixpkg"
-    },
-    "python310Packages.pylint": {
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#python310Packages.pylint",
-      "source": "nixpkg"
-    },
-    "temporal-cli": {
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#temporal-cli",
-      "source": "nixpkg"
-    },
-    "temporalite": {
-      "resolved": "github:NixOS/nixpkgs/75a52265bda7fd25e06e3a67dee3f0354e73243c#temporalite",
-      "source": "nixpkg"
+    "temporal-cli@latest": {
+      "last_modified": "2026-10-20T14:23:57Z",
+      "resolved": "github:NixOS/nixpkgs/5adc50831c259f87faeb09ddf930d43597197473#temporal-cli",
+      "source": "devbox-search",
+      "version": "1.9.1",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/7674y21fi0kya0yvmw9c0bz7wb10pmhc-temporal-cli-1.9.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/7674y21fi0kya0yvmw9c0bz7wb10pmhc-temporal-cli-1.9.1"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/r2nhdw2wc7r64b7ygp4bh7qarjlglkmv-temporal-cli-1.9.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/r2nhdw2wc7r64b7ygp4bh7qarjlglkmv-temporal-cli-1.9.1"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/kf02czic08k64avnwxhnpmpjpbncya07-temporal-cli-1.9.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/kf02czic08k64avnwxhnpmpjpbncya07-temporal-cli-1.9.1"
+        }
+      }
     }
   }
 }
