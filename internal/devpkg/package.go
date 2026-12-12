@@ -16,7 +16,6 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/samber/lo"
-	"go.jetify.com/devbox/internal/boxcli/featureflag"
 	"go.jetify.com/devbox/internal/boxcli/usererr"
 	"go.jetify.com/devbox/internal/cachehash"
 	"go.jetify.com/devbox/internal/debug"
@@ -25,7 +24,7 @@ import (
 	"go.jetify.com/devbox/internal/devpkg/pkgtype"
 	"go.jetify.com/devbox/internal/lock"
 	"go.jetify.com/devbox/internal/nix"
-	"go.jetify.com/devbox/internal/ux"
+	"go.jetify.com/devbox/internal/searcher"
 	"go.jetify.com/devbox/nix/flake"
 	"go.jetify.com/devbox/plugins"
 )
@@ -159,7 +158,7 @@ func newPackage(raw string, isInstallable func() bool, locker lock.Locker) *Pack
 		return resolve(pkg)
 	})
 	pkg.setInstallable(parsed, locker.ProjectDir())
-	pkg.outputs = outputs{selectedNames: strings.Split(parsed.Outputs, ",")}
+	pkg.outputs = outputs{selectedNames: lo.Compact(strings.Split(parsed.Outputs, ","))}
 	pkg.Patch = pkgNeedsPatch(pkg.CanonicalName(), configfile.PatchAuto)
 	return pkg
 }
@@ -231,6 +230,11 @@ func (p *Package) FlakeInputName() string {
 				result += "-" + p.installable.Ref.Rev
 			} else if p.installable.Ref.Ref != "" {
 				result += "-" + p.installable.Ref.Ref
+			}
+			// Disambiguate flakes in different subdirectories or hosts of
+			// the same repo.
+			if p.installable.Ref.Dir != "" || p.installable.Ref.Host != "" {
+				result += "-" + cachehash.Bytes6([]byte(p.installable.Ref.String()))
 			}
 		}
 	default:
@@ -501,8 +505,10 @@ func (p *Package) CanonicalName() string {
 	if !p.IsDevboxPackage {
 		return ""
 	}
-	name, _, _ := strings.Cut(p.Raw, "@")
-	return name
+	if name, _, ok := searcher.ParseVersionedPackage(p.Raw); ok {
+		return name
+	}
+	return p.Raw
 }
 
 func (p *Package) Versioned() string {
@@ -560,12 +566,13 @@ func (p *Package) version() string {
 	if !p.IsDevboxPackage {
 		return ""
 	}
-	_, version, _ := strings.Cut(p.Raw, "@")
+	_, version, _ := searcher.ParseVersionedPackage(p.Raw)
 	return version
 }
 
 func (p *Package) isVersioned() bool {
-	return p.IsDevboxPackage && strings.Contains(p.Raw, "@")
+	_, _, versioned := searcher.ParseVersionedPackage(p.Raw)
+	return p.IsDevboxPackage && versioned
 }
 
 func (p *Package) HashFromNixPkgsURL() string {
@@ -602,11 +609,13 @@ func (p *Package) InputAddressedPaths() ([]string, error) {
 }
 
 func (p *Package) InputAddressedPathForOutput(output string) (string, error) {
-	if inCache, err := p.IsInBinaryCache(); err != nil {
+	// Check that this specific output is in the binary cache, rather than
+	// requiring every one of the package's default outputs to be cached.
+	if inCache, err := p.IsOutputInBinaryCache(output); err != nil {
 		return "", err
 	} else if !inCache {
 		return "",
-			errors.Errorf("Package %q cannot be fetched from binary cache store", p.Raw)
+			errors.Errorf("Package %q output %q cannot be fetched from binary cache store", p.Raw, output)
 	}
 
 	entry, err := p.lockfile.Resolve(p.LockfileKey())
@@ -761,30 +770,24 @@ func (p *Package) GetResolvedStorePaths() ([]string, error) {
 const MissingStorePathsWarning = "Outputs for %s are not in lockfile. To fix this issue and improve performance, please run " +
 	"`devbox install --tidy-lockfile`\n"
 
-func (p *Package) GetStorePaths(ctx context.Context, w io.Writer) ([]string, error) {
-	storePathsForPackage, err := p.GetResolvedStorePaths()
-	if err != nil || len(storePathsForPackage) > 0 {
-		return storePathsForPackage, err
-	}
-
-	if featureflag.TidyWarning.Enabled() && p.IsDevboxPackage {
-		// No fast path, we need to query nix.
-		ux.FHidableWarning(ctx, w, MissingStorePathsWarning, p.Raw)
-	}
-
+// storePathsFromInstallables queries nix for the store paths of p's
+// installables, one installable at a time so that errors can be attributed.
+func (p *Package) storePathsFromInstallables(ctx context.Context) ([]string, error) {
 	installables, err := p.Installables()
 	if err != nil {
 		return nil, err
 	}
+	storePaths := []string{}
 	for _, installable := range installables {
 		storePathsForInstallable, err := nix.StorePathsFromInstallable(
-			ctx, installable, p.HasAllowInsecure())
+			ctx, installable, p.HasAllowInsecure(),
+		)
 		if err != nil {
 			return nil, packageInstallErrorHandler(err, p, installable)
 		}
-		storePathsForPackage = append(storePathsForPackage, storePathsForInstallable...)
+		storePaths = append(storePaths, storePathsForInstallable...)
 	}
-	return storePathsForPackage, nil
+	return storePaths, nil
 }
 
 // packageInstallErrorHandler checks for two kinds of errors to print custom messages for so that Devbox users

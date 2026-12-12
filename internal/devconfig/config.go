@@ -17,6 +17,7 @@ import (
 	"github.com/samber/lo/mutable"
 	"go.jetify.com/devbox/internal/build"
 	"go.jetify.com/devbox/internal/cachehash"
+	"go.jetify.com/devbox/internal/conf"
 	"go.jetify.com/devbox/internal/devbox/shellcmd"
 	"go.jetify.com/devbox/internal/devconfig/configfile"
 	"go.jetify.com/devbox/internal/lock"
@@ -46,25 +47,26 @@ type Config struct {
 
 const defaultInitHook = "echo 'Welcome to devbox!' > /dev/null"
 
-func DefaultConfig() *Config {
-	cfg, err := loadBytes([]byte(fmt.Sprintf(`{
-		"$schema": "https://raw.githubusercontent.com/jetify-com/devbox/%s/.schema/devbox.schema.json",
-		"packages": [],
-		"shell": {
-			"init_hook": [
-				"%s"
-			],
-			"scripts": {
-				"test": [
-					"echo \"Error: no test specified\" && exit 1"
-				]
-			}
+const defaultConfig = `{
+	"$schema": "https://raw.githubusercontent.com/jetify-com/devbox/%s/.schema/devbox.schema.json",
+	"packages": [],
+	"shell": {
+		"init_hook": [
+			"%s"
+		],
+		"scripts": {
+			"test": [
+				"echo \"Error: no test specified\" && exit 1"
+			]
 		}
 	}
-	`,
-		lo.Ternary(build.IsDev, "main", build.Version),
-		defaultInitHook,
-	)))
+}
+`
+
+func DefaultConfig() *Config {
+	schemaVersion := lo.Ternary(build.IsDev, "main", build.Version)
+
+	cfg, err := loadBytes([]byte(fmt.Sprintf(defaultConfig, schemaVersion, defaultInitHook)))
 	if err != nil {
 		panic("default devbox.json is invalid: " + err.Error())
 	}
@@ -141,8 +143,7 @@ func Find(path string) (*Config, error) {
 // searchDir looks for a config file in dir. It does not search parent
 // directories.
 func searchDir(dir string) (*Config, error) {
-	try := []string{configfile.DefaultName}
-	for _, name := range try {
+	for _, name := range configfile.ValidNames {
 		path := filepath.Join(dir, name)
 		slog.Debug("trying config file", "path", path)
 
@@ -155,7 +156,7 @@ func searchDir(dir string) (*Config, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		// Ignore directories named devbox.json.
+		// Ignore directories that happen to share a config filename.
 		if errors.Is(err, errIsDirectory) {
 			continue
 		}
@@ -239,7 +240,8 @@ func (c *Config) loadRecursive(
 
 	for _, includeRef := range c.Root.Include {
 		pluginConfig, err := plugin.LoadConfigFromInclude(
-			includeRef, lockfile, filepath.Dir(c.Root.AbsRootPath))
+			includeRef, lockfile, filepath.Dir(c.Root.AbsRootPath),
+		)
 		if err != nil {
 			return errors.WithStack(err)
 		}
@@ -250,14 +252,16 @@ func (c *Config) loadRecursive(
 			// e.g. 2 different plugins can include the same plugin.
 			// We do not allow a single plugin to include duplicates.
 			return errors.Errorf(
-				"circular or duplicate include detected:\n%s", newCyclePath)
+				"circular or duplicate include detected:\n%s", newCyclePath,
+			)
 		}
 		seen[pluginConfig.Source.Hash()] = true
 
 		includable := createIncludableFromPluginConfig(pluginConfig)
 
 		if err := includable.loadRecursive(
-			lockfile, maps.Clone(seen), newCyclePath); err != nil {
+			lockfile, maps.Clone(seen), newCyclePath,
+		); err != nil {
 			return errors.WithStack(err)
 		}
 
@@ -279,7 +283,8 @@ func (c *Config) loadRecursive(
 		}
 		newCyclePath := fmt.Sprintf("%s -> %s", cyclePath, builtIn.Source.LockfileKey())
 		if err := includable.loadRecursive(
-			lockfile, maps.Clone(seen), newCyclePath); err != nil {
+			lockfile, maps.Clone(seen), newCyclePath,
+		); err != nil {
 			return errors.WithStack(err)
 		}
 		included = append(included, includable)
@@ -368,6 +373,18 @@ func (c *Config) InitHook() *shellcmd.Commands {
 	return &commands
 }
 
+// Aliases returns the merged shell aliases from this config and any included
+// configs (plugins). Aliases defined in the root config take precedence over
+// those from included configs.
+func (c *Config) Aliases() map[string]string {
+	aliases := map[string]string{}
+	for _, i := range c.included {
+		maps.Copy(aliases, i.Aliases())
+	}
+	maps.Copy(aliases, c.Root.Aliases)
+	return aliases
+}
+
 func (c *Config) Scripts() configfile.Scripts {
 	scripts := configfile.Scripts{}
 	for _, i := range c.included {
@@ -375,6 +392,19 @@ func (c *Config) Scripts() configfile.Scripts {
 	}
 	maps.Copy(scripts, c.Root.Scripts())
 	return scripts
+}
+
+// ScriptOrder returns script names in the order they are defined, with scripts
+// from included plugins first (matching Scripts' merge precedence) followed by
+// the root config's scripts. Duplicate names are de-duplicated by the consumer
+// (Scripts.InOrder).
+func (c *Config) ScriptOrder() []string {
+	var order []string
+	for _, i := range c.included {
+		order = append(order, i.ScriptOrder()...)
+	}
+	order = append(order, c.Root.ScriptOrder()...)
+	return order
 }
 
 func (c *Config) Hash() (string, error) {
@@ -394,13 +424,33 @@ func (c *Config) Hash() (string, error) {
 	return cachehash.Bytes(data), nil
 }
 
-func (c *Config) IsEnvsecEnabled() bool {
+// NixHash is like Hash but ignores the root config's fields that don't affect
+// the Nix environment (see configfile.ConfigFile.NixHash). Included configs
+// (plugins) are hashed in full because they can add packages and create files.
+func (c *Config) NixHash() (string, error) {
+	data := []byte{}
 	for _, i := range c.included {
-		if i.IsEnvsecEnabled() {
+		hash, err := i.Hash()
+		if err != nil {
+			return "", err
+		}
+		data = append(data, hash...)
+	}
+	hash, err := c.Root.NixHash()
+	if err != nil {
+		return "", err
+	}
+	data = append(data, hash...)
+	return cachehash.Bytes(data), nil
+}
+
+func (c *Config) IsJetifyCloudEnvFrom() bool {
+	for _, i := range c.included {
+		if i.IsJetifyCloudEnvFrom() {
 			return true
 		}
 	}
-	return c.Root.IsEnvsecEnabled()
+	return c.Root.IsJetifyCloudEnvFrom()
 }
 
 func createIncludableFromPluginConfig(pluginConfig *plugin.Config) *Config {
@@ -415,17 +465,32 @@ func createIncludableFromPluginConfig(pluginConfig *plugin.Config) *Config {
 }
 
 func OSExpandIfPossible(env, existingEnv map[string]string) map[string]string {
-	mapping := func(value string) string {
-		// If the value is not set in existingEnv, return the value wrapped in ${...}
-		if existingEnv == nil || existingEnv[value] == "" {
-			return fmt.Sprintf("${%s}", value)
+	var mapping func(value string) string
+	mapping = func(value string) string {
+		// Strip any ":-default" suffix so ${FOO:-bar} looks up FOO.
+		name, def, hasDefault := conf.SplitDefault(value)
+		if existingEnv != nil && existingEnv[name] != "" {
+			return existingEnv[name]
 		}
-		return existingEnv[value]
+		// If the value is not set in existingEnv, return the value wrapped in
+		// ${...} so it can be resolved later against the user's environment.
+		if hasDefault {
+			// Resolve what we can inside the default (e.g. variables set by
+			// plugins) but keep the outer default for later. The result is
+			// parsed again, so only do this if the substituted values don't
+			// unbalance the braces (e.g. a plugin value of "a}b" would end
+			// the outer reference early).
+			if expanded := conf.Expand(def, mapping); conf.BracesBalanced(expanded) {
+				def = expanded
+			}
+			return fmt.Sprintf("${%s:-%s}", name, def)
+		}
+		return fmt.Sprintf("${%s}", value)
 	}
 
 	res := map[string]string{}
 	for k, v := range env {
-		res[k] = os.Expand(v, mapping)
+		res[k] = conf.Expand(v, mapping)
 	}
 	return res
 }

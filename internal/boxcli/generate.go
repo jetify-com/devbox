@@ -13,6 +13,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 
+	"go.jetify.com/devbox/internal/boxcli/midcobra"
 	"go.jetify.com/devbox/internal/boxcli/usererr"
 	"go.jetify.com/devbox/internal/devbox"
 	"go.jetify.com/devbox/internal/devbox/devopt"
@@ -58,11 +59,18 @@ func generateCmd() *cobra.Command {
 	flags := &generateCmdFlags{}
 
 	command := &cobra.Command{
-		Use:               "generate",
-		Aliases:           []string{"gen"},
-		Short:             "Generate supporting files for your project",
-		Args:              cobra.MaximumNArgs(0),
-		PersistentPreRunE: ensureNixInstalled,
+		Use:     "generate",
+		Aliases: []string{"gen"},
+		Short:   "Generate supporting files for your project",
+		Args:    cobra.MaximumNArgs(0),
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			// direnv runs `generate direnv --print-envrc` on every reload. It
+			// only prints a fixed template, so it doesn't need nix.
+			if isPrintEnvrc(cmd) {
+				return nil
+			}
+			return ensureNixInstalled(cmd, args)
+		},
 	}
 	command.AddCommand(genAliasCmd())
 	command.AddCommand(devcontainerCmd())
@@ -86,6 +94,7 @@ func debugCmd() *cobra.Command {
 			return runGenerateCmd(cmd, flags)
 		},
 	}
+	flags.config.register(command)
 	return command
 }
 
@@ -101,9 +110,12 @@ func devcontainerCmd() *cobra.Command {
 		},
 	}
 	command.Flags().BoolVarP(
-		&flags.force, "force", "f", false, "force overwrite on existing files")
+		&flags.force, "force", "f", false, "force overwrite on existing files",
+	)
 	command.Flags().BoolVar(
-		&flags.rootUser, "root-user", false, "Use root as default user inside the container")
+		&flags.rootUser, "root-user", false, "Use root as default user inside the container",
+	)
+	flags.config.register(command)
 	return command
 }
 
@@ -133,12 +145,15 @@ func dockerfileCmd() *cobra.Command {
 	}
 	command.Flags().StringVar(
 		&flags.forType, "for", "dev",
-		"Generate Dockerfile for a specific type of container (dev, prod)")
+		"Generate Dockerfile for a specific type of container (dev, prod)",
+	)
 	command.Flag("for").Hidden = true
 	command.Flags().BoolVarP(
-		&flags.force, "force", "f", false, "force overwrite existing files")
+		&flags.force, "force", "f", false, "force overwrite existing files",
+	)
 	command.Flags().BoolVar(
-		&flags.rootUser, "root-user", false, "Use root as default user inside the container")
+		&flags.rootUser, "root-user", false, "Use root as default user inside the container",
+	)
 	flags.config.register(command)
 	return command
 }
@@ -157,10 +172,12 @@ func direnvCmd() *cobra.Command {
 	}
 	flags.envFlag.register(command)
 	command.Flags().BoolVarP(
-		&flags.force, "force", "f", false, "force overwrite existing files")
+		&flags.force, "force", "f", false, "force overwrite existing files",
+	)
 	command.Flags().BoolVarP(
 		&flags.printEnvrcContent, "print-envrc", "p", false,
-		"output contents of devbox configuration to use in .envrc")
+		"output contents of devbox configuration to use in .envrc",
+	)
 	// this command marks a flag as hidden. Error handling for it is not necessary.
 	_ = command.Flags().MarkHidden("print-envrc")
 
@@ -173,7 +190,8 @@ func direnvCmd() *cobra.Command {
 		&flags.envrcDir, "envrc-dir", "",
 		"path to directory where the .envrc file should be generated.\n"+
 			"If not specified, the .envrc file will be generated in the same directory as\n"+
-			"the devbox.json.")
+			"the devbox.json.",
+	)
 
 	flags.config.register(command)
 	return command
@@ -187,6 +205,14 @@ func genReadmeCmd() *cobra.Command {
 		Short: "Generate markdown readme file for this project",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			outPath := ""
+			if len(args) > 0 {
+				outPath = args[0]
+			}
+			// Saving the default template doesn't read the project.
+			if flags.saveTemplate {
+				return docgen.SaveDefaultReadmeTemplate(outPath)
+			}
 			box, err := devbox.Open(&devopt.Opts{
 				Dir:         flags.config.path,
 				Environment: flags.config.environment,
@@ -195,21 +221,16 @@ func genReadmeCmd() *cobra.Command {
 			if err != nil {
 				return errors.WithStack(err)
 			}
-			outPath := ""
-			if len(args) > 0 {
-				outPath = args[0]
-			}
-			if flags.saveTemplate {
-				return docgen.SaveDefaultReadmeTemplate(outPath)
-			}
 			return docgen.GenerateReadme(box, outPath, flags.template)
 		},
 	}
 	flags.config.register(command)
 	command.Flags().BoolVar(
-		&flags.saveTemplate, "save-template", false, "Save default template for the README file")
+		&flags.saveTemplate, "save-template", false, "Save default template for the README file",
+	)
 	command.Flags().StringVarP(
-		&flags.template, "template", "t", "", "Path to a custom template for the README file")
+		&flags.template, "template", "t", "", "Path to a custom template for the README file",
+	)
 
 	return command
 }
@@ -226,7 +247,8 @@ func genAliasCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flags.prefix != "" && flags.noPrefix {
 				return usererr.New(
-					"Cannot use both --prefix and --no-prefix flags together")
+					"Cannot use both --prefix and --no-prefix flags together",
+				)
 			}
 			box, err := devbox.Open(&devopt.Opts{
 				Dir:    flags.config.path,
@@ -240,7 +262,8 @@ func genAliasCmd() *cobra.Command {
 			if prefix == "" && !flags.noPrefix {
 				return usererr.New(
 					"To generate aliases, you must specify a prefix, set a name " +
-						"in devbox.json, or use the --no-prefix flag.")
+						"in devbox.json, or use the --no-prefix flag.",
+				)
 			}
 			prefix = re.ReplaceAllString(prefix, "-")
 			for _, script := range box.ListScripts() {
@@ -258,10 +281,12 @@ func genAliasCmd() *cobra.Command {
 	}
 	flags.config.register(command)
 	command.Flags().StringVarP(
-		&flags.prefix, "prefix", "p", "", "Prefix for the generated aliases")
+		&flags.prefix, "prefix", "p", "", "Prefix for the generated aliases",
+	)
 	command.Flags().BoolVar(
 		&flags.noPrefix, "no-prefix", false,
-		"Do not use a prefix for the generated aliases")
+		"Do not use a prefix for the generated aliases",
+	)
 
 	return command
 }
@@ -329,18 +354,28 @@ func runGenerateCmd(cmd *cobra.Command, flags *generateCmdFlags) error {
 	return nil
 }
 
+// isPrintEnvrc reports whether cmd is `generate direnv --print-envrc`.
+func isPrintEnvrc(cmd *cobra.Command) bool {
+	printEnvrc, err := cmd.Flags().GetBool("print-envrc")
+	return err == nil && printEnvrc
+}
+
 func runGenerateDirenvCmd(cmd *cobra.Command, flags *generateCmdFlags) error {
 	// --print-envrc is used within the .envrc file and therefore doesn't make sense to also
 	// use it with --envrc-dir, which specifies a directory where the .envrc file should be generated.
 	if flags.printEnvrcContent && flags.envrcDir != "" {
 		return usererr.New(
 			"Cannot use --print-envrc with --envrc-dir. " +
-				"Use --envrc-dir to specify the directory where the .envrc file should be generated.")
+				"Use --envrc-dir to specify the directory where the .envrc file should be generated.",
+		)
 	}
 
 	if flags.printEnvrcContent {
+		// direnv runs this on every reload, so don't record it.
+		midcobra.SkipTelemetry(cmd)
 		return devbox.PrintEnvrcContent(
-			cmd.OutOrStdout(), devopt.EnvFlags(flags.envFlag), flags.config.path)
+			cmd.OutOrStdout(), devopt.EnvFlags(flags.envFlag), flags.config.path,
+		)
 	}
 
 	box, err := devbox.Open(&devopt.Opts{
