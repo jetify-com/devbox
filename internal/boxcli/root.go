@@ -16,11 +16,12 @@ import (
 	"go.jetify.com/devbox/internal/boxcli/midcobra"
 	"go.jetify.com/devbox/internal/cmdutil"
 	"go.jetify.com/devbox/internal/debug"
+	"go.jetify.com/devbox/internal/devconfig"
+	"go.jetify.com/devbox/internal/launcher"
+	"go.jetify.com/devbox/internal/plugin"
 	"go.jetify.com/devbox/internal/telemetry"
 	"go.jetify.com/devbox/internal/vercheck"
 )
-
-type cobraFunc func(cmd *cobra.Command, args []string) error
 
 var (
 	debugMiddleware = &midcobra.DebugMiddleware{}
@@ -32,18 +33,23 @@ type rootCmdFlags struct {
 }
 
 func RootCmd() *cobra.Command {
+	// Run the persistent hooks of every ancestor command instead of only the
+	// closest one, so subcommands that declare their own PersistentPreRunE
+	// don't skip the root's.
+	cobra.EnableTraverseRunHooks = true
+
 	flags := rootCmdFlags{}
 	command := &cobra.Command{
 		Use:   "devbox",
 		Short: "Instant, easy, predictable development environments",
-		// Warning, PersistentPreRunE is not called if a subcommand also declares
-		// it. TODO: Figure out a better way to implement this so that subcommands
-		// can't accidentally override it.
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			if flags.quiet {
 				cmd.SetErr(io.Discard)
 			}
-			vercheck.CheckVersion(cmd.ErrOrStderr(), cmd.CommandPath())
+			vercheck.CheckVersion(cmd.ErrOrStderr(), cmd.CommandPath(), func() bool {
+				return projectPinsVersion(cmd)
+			})
+			refreshSkill(cmd)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmd.Help()
@@ -62,7 +68,6 @@ func RootCmd() *cobra.Command {
 	command.AddCommand(installCmd())
 	command.AddCommand(integrateCmd())
 	command.AddCommand(listCmd())
-	command.AddCommand(logCmd())
 	command.AddCommand(patchCmd())
 	command.AddCommand(removeCmd())
 	command.AddCommand(runCmd(runFlagDefaults{}))
@@ -70,6 +75,7 @@ func RootCmd() *cobra.Command {
 	command.AddCommand(servicesCmd())
 	command.AddCommand(setupCmd())
 	command.AddCommand(shellCmd(shellFlagDefaults{}))
+	command.AddCommand(skillCmd())
 	command.AddCommand(shellEnvCmd(shellenvFlagDefaults{
 		recomputeEnv: true,
 	}))
@@ -90,7 +96,8 @@ func RootCmd() *cobra.Command {
 	})
 
 	command.PersistentFlags().BoolVarP(
-		&flags.quiet, "quiet", "q", false, "suppresses logs")
+		&flags.quiet, "quiet", "q", false, "suppresses logs",
+	)
 	debugMiddleware.AttachToFlag(command.PersistentFlags(), "debug")
 	traceMiddleware.AttachToFlag(command.PersistentFlags(), "trace")
 
@@ -99,8 +106,13 @@ func RootCmd() *cobra.Command {
 
 func Execute(ctx context.Context, args []string) int {
 	defer debug.Recover()
+	// Git plugins keep one clone per repo for the whole command.
+	defer plugin.RemoveGitClones()
 	rootCmd := RootCmd()
 	exe := midcobra.New(rootCmd)
+	// Runs first because it might re-run the command with another devbox
+	// version, which makes the work done by any earlier middleware wasted.
+	exe.AddMiddleware(midcobra.ProjectVersion())
 	exe.AddMiddleware(traceMiddleware)
 	exe.AddMiddleware(midcobra.Telemetry())
 	exe.AddMiddleware(debugMiddleware)
@@ -108,6 +120,10 @@ func Execute(ctx context.Context, args []string) int {
 }
 
 func Main() {
+	// Runs first because it might run another devbox version instead of this
+	// one, which makes any work done before it wasted.
+	launcher.Main()
+
 	timer := debug.Timer(strings.Join(os.Args, " "))
 	setSystemBinaryPaths()
 	ctx := context.Background()
@@ -128,6 +144,28 @@ func Main() {
 	// in middlewares as well.
 	timer.End()
 	os.Exit(code)
+}
+
+// projectPinsVersion reports whether the project that cmd runs on sets
+// devbox_version in its devbox.json. It returns false if there is no such
+// project, and for devbox global commands, whose config isn't known yet.
+func projectPinsVersion(cmd *cobra.Command) bool {
+	configPath := ""
+	if flag := cmd.Flag("config"); flag != nil && flag.Value.Type() == "string" {
+		configPath = flag.Value.String()
+	}
+
+	var cfg *devconfig.Config
+	var err error
+	switch {
+	case configPath != "":
+		cfg, err = devconfig.Open(configPath)
+	case strings.HasPrefix(cmd.CommandPath(), "devbox global"):
+		return false
+	default:
+		cfg, err = devconfig.Find(".")
+	}
+	return err == nil && cfg.Root.DevboxVersion != nil
 }
 
 func listAllCommands(cmd *cobra.Command, indent string) {

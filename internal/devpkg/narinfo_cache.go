@@ -3,6 +3,7 @@ package devpkg
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -10,11 +11,14 @@ import (
 	"go.jetify.com/devbox/internal/debug"
 	"go.jetify.com/devbox/internal/lock"
 	"go.jetify.com/devbox/internal/nix"
+	"go.jetify.com/devbox/internal/xdg"
+	"go.jetify.com/pkg/filecache"
 	"golang.org/x/sync/errgroup"
 )
 
-// binaryCache is the store from which to fetch this package's binaries.
-// It is used as FromStore in builtins.fetchClosure.
+// binaryCache is the store that is checked for this package's binaries. A
+// package whose outputs are found there is installed by its store path instead
+// of being evaluated from nixpkgs.
 const binaryCache = "https://cache.nixos.org"
 
 // useDefaultOutputs is a special value for the outputName parameter of
@@ -51,16 +55,7 @@ func (p *Package) IsInBinaryCache() (bool, error) {
 func FillNarInfoCache(ctx context.Context, packages ...*Package) error {
 	defer debug.FunctionTimer().End()
 
-	eligiblePackages := []*Package{}
-	for _, p := range packages {
-		// IMPORTANT: isEligibleForBinaryCache will call resolve() which is NOT
-		// concurrency safe. Hence, we call it outside of the go-routine.
-		isEligible, err := p.isEligibleForBinaryCache()
-		// If the package is not eligible or there is an error in determining that, then skip it.
-		if isEligible && err == nil {
-			eligiblePackages = append(eligiblePackages, p)
-		}
-	}
+	eligiblePackages := eligibleForBinaryCache(packages)
 	if len(eligiblePackages) == 0 {
 		return nil
 	}
@@ -82,6 +77,37 @@ func FillNarInfoCache(ctx context.Context, packages ...*Package) error {
 		}
 	}
 	return group.Wait()
+}
+
+// maxConcurrentResolves bounds how many packages are resolved at once. Each
+// resolve can make a search API request or run `nix flake prefetch`.
+const maxConcurrentResolves = 8
+
+// eligibleForBinaryCache returns the packages that are eligible for the binary
+// cache, preserving their order. Checking eligibility resolves packages that
+// aren't in the lockfile yet, so the checks run concurrently.
+func eligibleForBinaryCache(packages []*Package) []*Package {
+	eligible := make([]bool, len(packages))
+	var group errgroup.Group
+	group.SetLimit(maxConcurrentResolves)
+	for i, p := range packages {
+		group.Go(func() error {
+			// If the package is not eligible or there is an error in
+			// determining that, then skip it.
+			isEligible, err := p.isEligibleForBinaryCache()
+			eligible[i] = isEligible && err == nil
+			return nil
+		})
+	}
+	_ = group.Wait()
+
+	var result []*Package
+	for i, p := range packages {
+		if eligible[i] {
+			result = append(result, p)
+		}
+	}
+	return result
 }
 
 // areExpectedOutputsInCacheOnce wraps fetchNarInfoStatusOnce and returns true
@@ -174,8 +200,8 @@ func (p *Package) isEligibleForBinaryCache() (bool, error) {
 // sysInfoIfExists returns the system info for the user's system. If the sysInfo
 // is missing, then nil is returned
 // NOTE: this is called from multiple go-routines and needs to be concurrency safe.
-// Hence, we compute nix.Version, nix.System and lockfile.Resolve prior to calling this
-// function from within a goroutine.
+// nix.Version and nix.System are computed once, and lock.File.Resolve is safe to
+// call concurrently.
 func (p *Package) sysInfoIfExists() (*lock.SystemInfo, error) {
 	if !p.isVersioned() {
 		return nil, nil
@@ -203,30 +229,81 @@ func (p *Package) sysInfoIfExists() (*lock.SystemInfo, error) {
 	return sysInfo, nil
 }
 
+// narInfoStatusFnCache is the in-memory layer of the narinfo cache. It dedupes
+// lookups within a process, including concurrent ones from FillNarInfoCache,
+// and holds both hits and misses.
 var narInfoStatusFnCache = sync.Map{}
 
+// narInfoDiskCacheTTL is how long a narinfo hit is trusted on disk. The narinfo
+// for a store path hash is effectively immutable, so this only guards against a
+// cache dropping old paths. It matches the default of Nix's own
+// narinfo-cache-positive-ttl.
+const narInfoDiskCacheTTL = 30 * 24 * time.Hour
+
+// narInfoDiskCache returns the on-disk layer of the narinfo cache. It only
+// stores hits. Misses stay in memory because they can become hits later (a path
+// that hasn't been built and pushed yet), and because transport failures are
+// reported as misses, so persisting them would make a network blip stick.
+func narInfoDiskCache() *filecache.Cache[bool] {
+	return filecache.New("devbox/narinfo", filecache.WithCacheDir[bool](xdg.CacheSubpath("")))
+}
+
+// narInfoHTTPTimeout bounds each narinfo HEAD request. The binary cache check
+// is only an optimization, so a slow cache shouldn't hold up the command.
+var narInfoHTTPTimeout = 5 * time.Second
+
+// fetchNarInfoStatusFromHTTP reports whether the narinfo for hash exists in the
+// binary cache at uri. Transport failures (timeouts, DNS errors, connection
+// resets) are treated as a cache miss rather than an error: the caller falls
+// back to letting Nix build or substitute the package itself, so a flaky
+// cache.nixos.org only makes the command slower, not fail.
+//
+// Results are cached in memory for the life of the process. Hits are also
+// cached on disk so that later commands don't repeat the request.
 func fetchNarInfoStatusFromHTTP(
 	ctx context.Context,
 	uri string,
 	hash string,
 ) (bool, error) {
+	// The key includes the cache URI so that a hit in one binary cache is never
+	// reported for another.
 	key := fmt.Sprintf("%s/%s", uri, hash)
 	fetch, _ := narInfoStatusFnCache.LoadOrStore(key, sync.OnceValues(
 		func() (bool, error) {
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			url := fmt.Sprintf("%s/%s.narinfo", uri, hash)
-			req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
-			if err != nil {
-				return false, err
+			diskCache := narInfoDiskCache()
+			if inCache, err := diskCache.Get(key); err == nil && inCache {
+				return true, nil
 			}
-			res, err := http.DefaultClient.Do(req)
-			if err != nil {
-				return false, err
+
+			inCache, err := headNarInfo(ctx, uri, hash)
+			if err == nil && inCache {
+				// The disk cache is only an optimization, so failing to write
+				// it shouldn't fail the command.
+				if err := diskCache.Set(key, true, narInfoDiskCacheTTL); err != nil {
+					slog.Debug("failed to write narinfo disk cache", "key", key, "err", err)
+				}
 			}
-			defer res.Body.Close()
-			return res.StatusCode == http.StatusOK, nil
+			return inCache, err
 		},
 	))
 	return fetch.(func() (bool, error))()
+}
+
+// headNarInfo makes a HEAD request for the narinfo of hash in the binary cache
+// at uri.
+func headNarInfo(ctx context.Context, uri, hash string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, narInfoHTTPTimeout)
+	defer cancel()
+	url := fmt.Sprintf("%s/%s.narinfo", uri, hash)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return false, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		slog.Debug("binary cache narinfo check failed, assuming not cached", "url", url, "err", err)
+		return false, nil
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusOK, nil
 }

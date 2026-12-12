@@ -21,7 +21,18 @@ import (
 
 const (
 	DefaultName = "devbox.json"
+	// AltName is an alternate config filename that devbox also recognizes.
+	// devbox.json already permits comments (it is parsed as JSONC), but
+	// editors and GitHub diffs flag comments in a .json file as errors. Naming
+	// the file devbox.jsonc lets those tools highlight it correctly without any
+	// extra configuration. See https://github.com/jetify-com/devbox/issues/2602
+	AltName = "devbox.jsonc"
 )
+
+// ValidNames are the config filenames devbox recognizes, in the order they are
+// searched for within a directory. devbox.json is listed first so it wins when
+// a directory happens to contain both files.
+var ValidNames = []string{DefaultName, AltName}
 
 // ConfigFile defines a devbox environment as JSON.
 type ConfigFile struct {
@@ -31,6 +42,10 @@ type ConfigFile struct {
 
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
+
+	// DevboxVersion constrains which devbox versions can be used with this
+	// project and what happens when the running version doesn't match.
+	DevboxVersion *DevboxVersion `json:"devbox_version,omitempty"`
 
 	// PackagesMutator is the slice of Nix packages that devbox makes available in
 	// its environment. Deliberately do not omitempty.
@@ -94,6 +109,58 @@ func (c *ConfigFile) Hash() (string, error) {
 	return cachehash.Bytes(ast.Pack()), nil
 }
 
+// nonNixFields are the top-level devbox.json fields that devbox only reads
+// after the Nix environment has been built. None of them end up in the
+// generated flake, the `nix print-dev-env` output, or the Nix profile:
+//
+//   - env, env_from: merged into the environment by Devbox.computeEnv on
+//     every run.
+//   - shell (init_hook and scripts): written to .devbox/gen/scripts by
+//     shellgen.WriteScriptsToFiles.
+//   - aliases: read when starting a shell or running a command.
+//   - name, description, $schema: metadata.
+//   - devbox_version: read by vercheck. The state file already records the
+//     running Devbox version separately.
+//
+// Any field not listed here (including unknown fields) is treated as a Nix
+// input.
+var nonNixFields = []string{
+	"$schema",
+	"aliases",
+	"description",
+	"devbox_version",
+	"env",
+	"env_from",
+	"name",
+	"shell",
+}
+
+// NixHash is like Hash, but it ignores fields that don't affect the Nix
+// environment (see nonNixFields). Two configs with the same NixHash produce
+// the same flake, print-dev-env output and Nix profile.
+func (c *ConfigFile) NixHash() (string, error) {
+	if c.ast == nil {
+		nixOnly := *c
+		nixOnly.Name = ""
+		nixOnly.Description = ""
+		nixOnly.DevboxVersion = nil
+		nixOnly.Env = nil
+		nixOnly.EnvFrom = ""
+		nixOnly.Shell = nil
+		nixOnly.Aliases = nil
+		return cachehash.JSON(&nixOnly)
+	}
+	ast := c.ast.root.Clone()
+	if obj, ok := ast.Value.(*hujson.Object); ok {
+		obj.Members = slices.DeleteFunc(obj.Members, func(m hujson.ObjectMember) bool {
+			name, ok := m.Name.Value.(hujson.Literal)
+			return ok && slices.Contains(nonNixFields, name.String())
+		})
+	}
+	ast.Minimize()
+	return cachehash.Bytes(ast.Pack()), nil
+}
+
 func (c *ConfigFile) Equals(other *ConfigFile) bool {
 	hash1, _ := c.Hash()
 	hash2, _ := other.Hash()
@@ -114,14 +181,31 @@ func (c *ConfigFile) InitHook() *shellcmd.Commands {
 	return c.Shell.InitHook
 }
 
-// SaveTo writes the config to a file.
-func (c *ConfigFile) SaveTo(path string) error {
-	return os.WriteFile(filepath.Join(path, DefaultName), c.Bytes(), 0o644)
+// FileName returns the base name of the config file (e.g. "devbox.json" or
+// "devbox.jsonc"). It preserves whatever name the config was loaded from so
+// that saving writes back to the same file. It falls back to [DefaultName] when
+// the config has no on-disk path (for example, a config loaded from a URL).
+func (c *ConfigFile) FileName() string {
+	if c.AbsRootPath != "" {
+		return filepath.Base(c.AbsRootPath)
+	}
+	return DefaultName
 }
 
+// SaveTo writes the config into the directory dir, using the config's original
+// filename (see [ConfigFile.FileName]).
+func (c *ConfigFile) SaveTo(dir string) error {
+	return os.WriteFile(filepath.Join(dir, c.FileName()), c.Bytes(), 0o644)
+}
+
+// Save writes the config back to the file at AbsRootPath.
+//
 // TODO: Can we remove SaveTo and just use Save()?
 func (c *ConfigFile) Save() error {
-	return c.SaveTo(c.AbsRootPath)
+	if c.AbsRootPath == "" {
+		return errors.New("cannot save config: no file path")
+	}
+	return c.SaveTo(filepath.Dir(c.AbsRootPath))
 }
 
 // Get returns the package with the given versionedName
@@ -165,6 +249,7 @@ func validateConfig(cfg *ConfigFile) error {
 		ValidateNixpkg,
 		validateScripts,
 		validateAliases,
+		validateDevboxVersion,
 	}
 
 	for _, fn := range fns {
@@ -179,17 +264,19 @@ var whitespace = regexp.MustCompile(`\s`)
 
 func validateScripts(cfg *ConfigFile) error {
 	scripts := cfg.Scripts()
-	for k := range scripts {
-		if strings.TrimSpace(k) == "" {
+	for name := range scripts {
+		if strings.TrimSpace(name) == "" {
 			return errors.New("cannot have script with empty name in devbox.json")
 		}
-		if whitespace.MatchString(k) {
+		if whitespace.MatchString(name) {
 			return errors.Errorf(
-				"cannot have script name with whitespace in devbox.json: %s", k)
+				"cannot have script name with whitespace in devbox.json: %s", name,
+			)
 		}
-		if strings.TrimSpace(scripts[k].String()) == "" {
+		if strings.TrimSpace(scripts[name].String()) == "" {
 			return errors.Errorf(
-				"cannot have an empty script body in devbox.json: %s", k)
+				"cannot have an empty script body in devbox.json: %s", name,
+			)
 		}
 	}
 	return nil
@@ -202,11 +289,13 @@ func validateAliases(cfg *ConfigFile) error {
 		}
 		if whitespace.MatchString(name) {
 			return errors.Errorf(
-				"cannot have alias name with whitespace in devbox.json: %s", name)
+				"cannot have alias name with whitespace in devbox.json: %s", name,
+			)
 		}
 		if strings.TrimSpace(command) == "" {
 			return errors.Errorf(
-				"cannot have an empty alias command in devbox.json: %s", name)
+				"cannot have an empty alias command in devbox.json: %s", name,
+			)
 		}
 	}
 	return nil
