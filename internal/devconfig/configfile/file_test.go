@@ -394,6 +394,26 @@ func TestRemovePackageArray(t *testing.T) {
 	}
 }
 
+func TestRemovePackageArraySameNameDifferentVersion(t *testing.T) {
+	in, want := parseConfigTxtarTest(t, `
+-- in --
+{
+  "packages": ["python@3.10", "python@3.11"]
+}
+-- want --
+{
+  "packages": ["python@3.10"]
+}`)
+
+	in.PackagesMutator.Remove("python@3.11")
+	if diff := cmp.Diff(want, in.Bytes(), optParseHujson()); diff != "" {
+		t.Errorf("wrong parsed config json (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(want, in.Bytes()); diff != "" {
+		t.Errorf("wrong raw config hujson (-want +got):\n%s", diff)
+	}
+}
+
 func TestRemovePackageLastElement(t *testing.T) {
 	in, want := parseConfigTxtarTest(t, `
 -- in --

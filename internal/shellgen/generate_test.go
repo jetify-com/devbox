@@ -21,8 +21,8 @@ import (
 var update = flag.Bool("update", false, "update the golden files with the test results")
 
 // TestWriteFromTemplate will verify that the flake.nix code generation works as expected.
-// Note: this test was derived from an older flake.nix, prior to having the builtins.FetchClosures
-// and so may be a bit out of date. It could be updated to be better and more exhaustive.
+// Note: this test was derived from an older flake.nix, prior to installing cached packages by
+// their store paths, and so may be a bit out of date. It could be updated to be better and more exhaustive.
 func TestWriteFromTemplate(t *testing.T) {
 	t.Setenv("__DEVBOX_NIX_SYSTEM", "x86_64-linux")
 	dir := filepath.Join(t.TempDir(), "makeme")

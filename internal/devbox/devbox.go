@@ -147,7 +147,7 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 		nix:                      &nix.NixInstance{},
 		projectDir:               filepath.Dir(cfg.Root.AbsRootPath),
 		pluginManager:            plugin.NewManager(),
-		stderr:                   opts.Stderr,
+		stderr:                   stderr,
 		customProcessComposeFile: opts.CustomProcessComposeFile,
 	}
 
@@ -159,10 +159,11 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 	if err := cfg.LoadRecursive(lock); err != nil {
 		return nil, err
 	}
+	box.lockfile = lock
 
 	// if lockfile has any allow insecure, we need to set the env var to ensure
 	// all nix commands work.
-	if err := box.moveAllowInsecureFromLockfile(box.stderr, lock, cfg); err != nil {
+	if err := box.moveAllowInsecureFromLockfile(); err != nil {
 		ux.Fwarningf(
 			box.stderr,
 			"Failed to move allow_insecure from devbox.lock to devbox.json. An insecure package may "+
@@ -176,7 +177,6 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 		plugin.WithDevbox(box),
 		plugin.WithLockfile(lock),
 	)
-	box.lockfile = lock
 
 	if !opts.IgnoreWarnings &&
 		!legacyPackagesWarningHasBeenShown &&
@@ -472,7 +472,30 @@ func (d *Devbox) shellEnvHashKey() string {
 func (d *Devbox) Info(ctx context.Context, pkg string, markdown bool) (string, error) {
 	ctx, task := trace.NewTask(ctx, "devboxInfo")
 	defer task.End()
+	return packageInfo(ctx, pkg, markdown, d.projectDir, d.lockfile)
+}
 
+// PackageInfo returns the same information as [Devbox.Info] without
+// requiring a devbox project. Plugin paths shown in the output are relative
+// to the current directory.
+func PackageInfo(ctx context.Context, pkg string, markdown bool) (string, error) {
+	ctx, task := trace.NewTask(ctx, "devboxPackageInfo")
+	defer task.End()
+
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", errors.WithStack(err)
+	}
+	return packageInfo(ctx, pkg, markdown, dir, noProjectLocker{dir: dir})
+}
+
+func packageInfo(
+	ctx context.Context,
+	pkg string,
+	markdown bool,
+	projectDir string,
+	locker lock.Locker,
+) (string, error) {
 	name, version, isVersioned := searcher.ParseVersionedPackage(pkg)
 	if !isVersioned {
 		name = pkg
@@ -503,8 +526,8 @@ func (d *Devbox) Info(ctx context.Context, pkg string, markdown bool) (string, e
 	)
 	readme, err := plugin.Readme(
 		ctx,
-		devpkg.PackageFromStringWithDefaults(pkg, d.lockfile),
-		d.projectDir,
+		devpkg.PackageFromStringWithDefaults(pkg, locker),
+		projectDir,
 		markdown,
 	)
 	if err != nil {

@@ -84,15 +84,28 @@ func TestNewGlibcPatchFlakeSkipsNonNix(t *testing.T) {
 	}
 }
 
-func TestFetchClosureStorePathExpr(t *testing.T) {
-	got := fetchClosureStorePathExpr("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-python3-3.12.0")
-	want := `builtins.fetchClosure {
-  fromStore = "https://cache.nixos.org";
-  fromPath = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-python3-3.12.0";
-  inputAddressed = true;
-}`
+func TestStorePathExpr(t *testing.T) {
+	got := storePathExpr("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-python3-3.12.0")
+	want := `builtins.appendContext "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-python3-3.12.0" ` +
+		`{ "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-python3-3.12.0" = { path = true; }; }`
 	if got != want {
 		t.Errorf("got expression:\n%s\n\nwant:\n%s", got, want)
+	}
+}
+
+// TestFlakeTemplateAvoidsFetchClosure guards against reintroducing
+// builtins.fetchClosure, which Lix removed in 2.95 and which is still an
+// experimental feature in Nix. Cached packages must go through storePathExpr.
+func TestFlakeTemplateAvoidsFetchClosure(t *testing.T) {
+	tmpl, err := tmplFS.ReadFile("tmpl/flake.nix.tmpl")
+	if err != nil {
+		t.Fatal("got error reading flake template:", err)
+	}
+	if strings.Contains(string(tmpl), "builtins.fetchClosure {") {
+		t.Error("flake.nix.tmpl calls builtins.fetchClosure, which is not available in Lix >= 2.95")
+	}
+	if !strings.Contains(string(tmpl), "storePathExpr") {
+		t.Error("flake.nix.tmpl doesn't use storePathExpr for packages in the binary cache")
 	}
 }
 

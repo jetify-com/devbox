@@ -34,7 +34,7 @@ readonly DESCRIPTION=$(
 EOF
 )
 readonly DOCS_URL="https://github.com/jetify-com/devbox"
-readonly COMMUNITY_URL="https://discord.gg/jetify"
+readonly COMMUNITY_URL="https://discord.gg/agbskCJXk2"
 
 # ====================
 # flags.sh
