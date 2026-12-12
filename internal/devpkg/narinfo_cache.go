@@ -16,8 +16,9 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// binaryCache is the store from which to fetch this package's binaries.
-// It is used as FromStore in builtins.fetchClosure.
+// binaryCache is the store that is checked for this package's binaries. A
+// package whose outputs are found there is installed by its store path instead
+// of being evaluated from nixpkgs.
 const binaryCache = "https://cache.nixos.org"
 
 // useDefaultOutputs is a special value for the outputName parameter of
