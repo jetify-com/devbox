@@ -15,7 +15,7 @@
 //      DEVBOX_DISABLE_NODEJS_PACKAGE_MANAGER_AUTODETECT is set.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 if (!process.env.DEVBOX_COREPACK_ENABLED) {
@@ -28,10 +28,48 @@ if (!corepackBinDir) {
 }
 
 // Enable Corepack, installing the pnpm/yarn/npm shims into corepackBinDir.
-run("corepack", ["enable", "--install-directory", corepackBinDir]);
+// Only attempt package-manager activation if enabling succeeded; if it failed
+// for any reason (Corepack missing, offline, etc.) there's nothing to activate.
+if (enableCorepack()) {
+  // Activate the package manager pinned in package.json's "packageManager"
+  // field.
+  activatePinnedPackageManager();
+}
 
-// Activate the package manager pinned in package.json's "packageManager" field.
-activatePinnedPackageManager();
+// enableCorepack runs `corepack enable`. It returns true on success. If the
+// `corepack` binary itself is missing it prints an actionable warning and
+// returns false, because some Node packages (such as nodejs-slim, and Node.js
+// 25+) no longer bundle Corepack (see issue #2791). Other failures (e.g. being
+// offline) are ignored so they don't block shell initialization.
+function enableCorepack() {
+  try {
+    // Corepack fails with ENOENT if the install directory doesn't exist. The
+    // plugin's create_files normally makes it, but devbox skips that step when
+    // its state is up to date, so a .devbox copied without empty directories
+    // (e.g. into a new git worktree) or a manually deleted directory would
+    // break every shell and run.
+    mkdirSync(corepackBinDir, { recursive: true });
+    execFileSync("corepack", ["enable", "--install-directory", corepackBinDir], {
+      stdio: "inherit",
+    });
+    return true;
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      warnCorepackUnavailable();
+    }
+    return false;
+  }
+}
+
+function warnCorepackUnavailable() {
+  process.stderr.write(
+    "[devbox] Warning: DEVBOX_COREPACK_ENABLED is set but the `corepack` " +
+      "command was not found. Some Node packages (such as nodejs-slim, and " +
+      "Node.js 25+) no longer bundle Corepack. Add the `corepack` package to " +
+      "your devbox.json (for example, run `devbox add corepack`) to use " +
+      "Yarn or pnpm.\n",
+  );
+}
 
 function activatePinnedPackageManager() {
   if (process.env.DEVBOX_DISABLE_NODEJS_PACKAGE_MANAGER_AUTODETECT) {

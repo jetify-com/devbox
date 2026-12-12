@@ -119,6 +119,11 @@ func newGlibcPatchFlake(nixpkgs flake.Ref, packages []*devpkg.Package) (glibcPat
 	}
 
 	for _, pkg := range packages {
+		// Non-nix packages (e.g. runx) don't belong in the flake.
+		if !pkg.IsNix() {
+			continue
+		}
+
 		// Check to see if this is a CUDA package. If so, we need to add
 		// it to the flake dependencies so that we can patch other
 		// packages to reference it (like Python).
@@ -171,13 +176,6 @@ func (g *glibcPatchFlake) addOutput(pkg *devpkg.Package) error {
 	if g.Outputs.Packages == nil {
 		g.Outputs.Packages = map[string]map[string]string{nix.System(): {}}
 	}
-	if cached, err := pkg.IsInBinaryCache(); err == nil && cached {
-		if expr, err := g.fetchClosureExpr(pkg); err == nil {
-			g.Outputs.Packages[nix.System()][relAttrPath] = expr
-			return nil
-		}
-	}
-
 	inputAttrPath, err := g.inputRelativeAttrPath(pkg)
 	if err != nil {
 		return err
@@ -240,26 +238,33 @@ func (g *glibcPatchFlake) inputRelativeAttrPath(pkg *devpkg.Package) (string, er
 	return atrrPath, nil
 }
 
-// TODO: this only handles the first store path, but we should handle all of them
-func (g *glibcPatchFlake) fetchClosureExpr(pkg *devpkg.Package) (string, error) {
-	storePaths, err := pkg.InputAddressedPaths()
-	if err != nil {
-		return "", err
-	}
-	if len(storePaths) == 0 {
-		return "", fmt.Errorf("no store path for package %s", pkg.Raw)
-	}
-	return fmt.Sprintf(`builtins.fetchClosure {
-  fromStore = "%s";
-  fromPath = "%s";
-  inputAddressed = true;
-}`, "devpkg.BinaryCache", storePaths[0]), nil
+// storePathExpr returns a Nix expression that evaluates to storePath as a
+// string carrying its own store-path context. Nix treats such a string as a
+// dependency on the path: it makes sure the path is in the local store,
+// substituting it from the configured substituters if it's missing.
+//
+// builtins.appendContext is used because it works in pure evaluation mode
+// (unlike builtins.storePath), needs no experimental feature, and is available
+// in both Nix and Lix (unlike builtins.fetchClosure, which Lix removed in
+// 2.95).
+//
+// It's used by flake.nix.tmpl.
+func storePathExpr(storePath string) string {
+	return fmt.Sprintf(`builtins.appendContext %[1]q { %[1]q = { path = true; }; }`, storePath)
 }
 
 // copySystemCUDALib searches for the system's libcuda.so shared library and
 // copies it in the flake's lib directory.
 func (g *glibcPatchFlake) copySystemCUDALib(flakeDir string) error {
 	slog.Debug("found CUDA package in devbox environment, attempting to find system driver libraries")
+
+	// Remove any libraries copied by a previous run. Otherwise a driver
+	// upgrade leaves the old library behind and the symlinks to the new
+	// one fail to be created because they already exist.
+	libDir := filepath.Join(flakeDir, "lib")
+	if err := os.RemoveAll(libDir); err != nil {
+		return err
+	}
 
 	searchPath := slices.Concat(
 		patchpkg.EnvLDLibrarySearchPath,
@@ -274,6 +279,7 @@ func (g *glibcPatchFlake) copySystemCUDALib(flakeDir string) error {
 		stat, err := lib.Stat()
 		if err != nil {
 			logger.Error("skipping system CUDA library because of stat error", "err", err)
+			continue
 		}
 		const mib = 1 << 20
 		if stat.Size() < 1*mib {
@@ -285,7 +291,6 @@ func (g *glibcPatchFlake) copySystemCUDALib(flakeDir string) error {
 			continue
 		}
 
-		libDir := filepath.Join(flakeDir, "lib")
 		if err := lib.CopyAndLink(libDir); err == nil {
 			slog.Debug("copied system CUDA library to flake directory", "dst", libDir)
 		} else {
