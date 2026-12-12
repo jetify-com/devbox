@@ -47,11 +47,6 @@ if not set -q devbox_no_prompt
     end
 end
 
-{{- if .ShellStartTime }}
-# log that the shell is ready now!
-devbox log shell-ready {{ .ShellStartTime }}
-{{ end }}
-
 # End Devbox Post-init Hook
 
 # Switch to the directory where devbox.json config is
@@ -63,10 +58,13 @@ source "{{ .HooksFilePath }}"
 
 cd "$workingDir" || exit
 
-{{- if .ShellStartTime }}
-# log that the shell is interactive now!
-devbox log shell-interactive {{ .ShellStartTime }}
-{{ end }}
+{{- if .ShellAliases }}
+
+# Set aliases defined in devbox.json. These run after the init hook so they can
+# rely on anything the hook sets up.
+{{ range .ShellAliases }}{{ . }}
+{{ end -}}
+{{- end }}
 
 # Add refresh alias (only if it doesn't already exist)
 if not type {{ .RefreshAliasName }} >/dev/null 2>&1

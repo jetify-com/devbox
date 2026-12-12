@@ -20,14 +20,14 @@ content readable.
 
 {{- if .OriginalInitPath -}}
 {{- if eq .ShellName "zsh" -}}
-if [ -f {{ .OriginalInitPath }} ]; then
+if [ -f "{{ .OriginalInitPath }}" ]; then
   local DEVBOX_ZDOTDIR="$ZDOTDIR"
   export ZDOTDIR="{{dirPath .OriginalInitPath}}"
   . "{{ .OriginalInitPath }}"
   export ZDOTDIR="$DEVBOX_ZDOTDIR"
 fi
 {{ else -}}
-if [ -f {{ .OriginalInitPath }} ]; then
+if [ -f "{{ .OriginalInitPath }}" ]; then
   . "{{ .OriginalInitPath }}"
 fi
 {{ end -}}
@@ -53,11 +53,6 @@ if [ -z "$DEVBOX_NO_PROMPT" ]; then
   export PS1="(devbox) $PS1"
 fi
 
-{{- if .ShellStartTime }}
-# log that the shell is ready now!
-devbox log shell-ready {{ .ShellStartTime }}
-{{ end }}
-
 # End Devbox Post-init Hook
 
 # Run plugin and user init hooks from the devbox.json directory.
@@ -69,10 +64,13 @@ cd "{{ .ProjectDir }}" || exit
 
 cd "$working_dir" || exit
 
-{{- if .ShellStartTime }}
-# log that the shell is interactive now!
-devbox log shell-interactive {{ .ShellStartTime }}
-{{ end }}
+{{- if .ShellAliases }}
+
+# Set aliases defined in devbox.json. These run after the init hook so they can
+# rely on anything the hook sets up.
+{{ range .ShellAliases }}{{ . }}
+{{ end -}}
+{{- end }}
 
 # Add refresh alias (only if it doesn't already exist)
 if ! type {{ .RefreshAliasName }} >/dev/null 2>&1; then

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/briandowns/spinner"
@@ -32,7 +33,6 @@ import (
 	"go.jetify.com/devbox/internal/devbox/envpath"
 	"go.jetify.com/devbox/internal/devbox/generate"
 	"go.jetify.com/devbox/internal/devconfig"
-	"go.jetify.com/devbox/internal/devconfig/configfile"
 	"go.jetify.com/devbox/internal/devpkg"
 	"go.jetify.com/devbox/internal/devpkg/pkgtype"
 	"go.jetify.com/devbox/internal/envir"
@@ -44,16 +44,15 @@ import (
 	"go.jetify.com/devbox/internal/searcher"
 	"go.jetify.com/devbox/internal/services"
 	"go.jetify.com/devbox/internal/shellgen"
-	"go.jetify.com/devbox/internal/telemetry"
 	"go.jetify.com/devbox/internal/ux"
+	"go.jetify.com/devbox/internal/vercheck"
 	"go.jetify.com/devbox/nix/flake"
 )
 
 const (
 
 	// shellHistoryFile keeps the history of commands invoked inside devbox shell
-	shellHistoryFile     = ".devbox/shell_history"
-	arbitraryCmdFilename = ".cmd"
+	shellHistoryFile = ".devbox/shell_history"
 )
 
 type Devbox struct {
@@ -72,9 +71,25 @@ type Devbox struct {
 	// packagesBeingUpdated tracks which packages are being updated so that
 	// installNixPackagesToStore only refreshes those, not all packages.
 	packagesBeingUpdated []*devpkg.Package
+
+	// cachedStateStatus memoizes lockfile.StateStatus for the duration of a
+	// single ensureStateIsUpToDate[AndComputeEnv] call, which would otherwise
+	// compute it (hashing the lockfile, config, print-dev-env cache and nix
+	// profile) more than once. See stateStatus.
+	cachedStateStatus *lock.StateStatus
 }
 
 var legacyPackagesWarningHasBeenShown = false
+
+// lastOpened is the project most recently returned by Open. Telemetry reads it
+// after a command runs so that it doesn't have to open the project again.
+var lastOpened atomic.Pointer[Devbox]
+
+// LastOpened returns the project most recently returned by Open, or nil if
+// this process hasn't opened one.
+func LastOpened() *Devbox {
+	return lastOpened.Load()
+}
 
 func InitConfig(dir string) error {
 	_, err := devconfig.Init(dir)
@@ -110,6 +125,16 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 		return nil, usererr.WithUserMessage(err, "Error loading devbox.json.")
 	}
 
+	var stderr io.Writer = os.Stderr
+	if opts.Stderr != nil {
+		stderr = opts.Stderr
+	}
+	if !opts.SkipVersionCheck {
+		if err := vercheck.CheckProjectVersion(stderr, cfg.Root.AbsRootPath, cfg.Root.DevboxVersion); err != nil {
+			return nil, err
+		}
+	}
+
 	environment, err := validateEnvironment(opts.Environment)
 	if err != nil {
 		return nil, err
@@ -122,7 +147,7 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 		nix:                      &nix.NixInstance{},
 		projectDir:               filepath.Dir(cfg.Root.AbsRootPath),
 		pluginManager:            plugin.NewManager(),
-		stderr:                   opts.Stderr,
+		stderr:                   stderr,
 		customProcessComposeFile: opts.CustomProcessComposeFile,
 	}
 
@@ -134,10 +159,11 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 	if err := cfg.LoadRecursive(lock); err != nil {
 		return nil, err
 	}
+	box.lockfile = lock
 
 	// if lockfile has any allow insecure, we need to set the env var to ensure
 	// all nix commands work.
-	if err := box.moveAllowInsecureFromLockfile(box.stderr, lock, cfg); err != nil {
+	if err := box.moveAllowInsecureFromLockfile(); err != nil {
 		ux.Fwarningf(
 			box.stderr,
 			"Failed to move allow_insecure from devbox.lock to devbox.json. An insecure package may "+
@@ -151,7 +177,6 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 		plugin.WithDevbox(box),
 		plugin.WithLockfile(lock),
 	)
-	box.lockfile = lock
 
 	if !opts.IgnoreWarnings &&
 		!legacyPackagesWarningHasBeenShown &&
@@ -175,6 +200,7 @@ func Open(opts *devopt.Opts) (*Devbox, error) {
 		)
 	}
 
+	lastOpened.Store(box)
 	return box, nil
 }
 
@@ -186,12 +212,29 @@ func (d *Devbox) Config() *devconfig.Config {
 	return d.cfg
 }
 
+// ConfigHash hashes every input that goes into the devbox environment: the
+// whole config, the packages and the plugin configs.
 func (d *Devbox) ConfigHash() (string, error) {
 	h, err := d.cfg.Hash()
 	if err != nil {
 		return "", err
 	}
+	return d.hashWithPackagesAndPlugins(h)
+}
 
+// NixConfigHash is like ConfigHash, but leaves out config fields that are only
+// read after the Nix environment is built (env, init_hook, scripts, etc.). If
+// it hasn't changed, the generated flake, the print-dev-env output and the
+// nix profile are still valid. See configfile.ConfigFile.NixHash.
+func (d *Devbox) NixConfigHash() (string, error) {
+	h, err := d.cfg.NixHash()
+	if err != nil {
+		return "", err
+	}
+	return d.hashWithPackagesAndPlugins(h)
+}
+
+func (d *Devbox) hashWithPackagesAndPlugins(h string) (string, error) {
 	buf := bytes.Buffer{}
 	buf.WriteString(h)
 	for _, pkg := range d.AllPackages() {
@@ -249,7 +292,6 @@ func (d *Devbox) Shell(ctx context.Context, envOpts devopt.EnvOptions) error {
 		WithHistoryFile(filepath.Join(d.projectDir, shellHistoryFile)),
 		WithProjectDir(d.projectDir),
 		WithEnvVariables(envs),
-		WithShellStartTime(telemetry.ShellStart()),
 	}
 
 	shell, err := d.newShell(envOpts, opts...)
@@ -271,9 +313,11 @@ func (d *Devbox) RunScript(ctx context.Context, envOpts devopt.EnvOptions, cmdNa
 	lock.SetIgnoreShellMismatch(true)
 
 	var env map[string]string
-	if d.IsEnvEnabled() {
-		// Skip ensureStateIsUpToDate if we are already in a shell of this devbox-project
+	if d.IsEnvEnabled() && !envOpts.Pure {
+		// Skip ensureStateIsUpToDate if we are already in a shell of this
+		// devbox-project. A --pure run still needs a freshly computed env.
 		env = envir.PairsToMap(os.Environ())
+		maps.Copy(env, d.env)
 
 		// We set this to ensure that init-hooks do NOT re-run. They would have
 		// run when initializing the Devbox Environment in the current shell.
@@ -316,17 +360,26 @@ func (d *Devbox) RunScript(ctx context.Context, envOpts devopt.EnvOptions, cmdNa
 		// which we don't want. So, one solution is to write the entire command and its arguments into the
 		// file itself, but that may not be great if the variables contain sensitive information. Instead,
 		// we save the entire command (with args) into the DEVBOX_RUN_CMD var, and then the script evals it.
+		//
+		// If cmdName is an alias defined in devbox.json, expand it to its command
+		// first, mirroring how a shell expands an alias that appears in command
+		// position. This lets `devbox run <alias>` work without an interactive
+		// shell (i.e. even when the init hook hasn't defined the alias).
+		runCmd := cmdName
+		if alias, ok := d.cfg.Aliases()[cmdName]; ok {
+			runCmd = alias
+		}
 		scriptBody, err := shellgen.ScriptBody(d, "eval $DEVBOX_RUN_CMD\n")
 		if err != nil {
 			return err
 		}
-		err = shellgen.WriteScriptFile(d, arbitraryCmdFilename, scriptBody)
+		err = shellgen.WriteScriptFile(d, shellgen.ArbitraryCmdFilename, scriptBody)
 		if err != nil {
 			return err
 		}
-		script := shellgen.ScriptPath(d.ProjectDir(), arbitraryCmdFilename)
+		script := shellgen.ScriptPath(d.ProjectDir(), shellgen.ArbitraryCmdFilename)
 		cmdWithArgs = []string{strconv.Quote(script)}
-		env["DEVBOX_RUN_CMD"] = strings.Join(append([]string{cmdName}, cmdArgs...), " ")
+		env["DEVBOX_RUN_CMD"] = strings.Join(append([]string{runCmd}, cmdArgs...), " ")
 	}
 
 	return nix.RunScript(d.projectDir, strings.Join(cmdWithArgs, " "), env)
@@ -370,12 +423,22 @@ func (d *Devbox) EnvExports(ctx context.Context, opts devopt.EnvExportsOpts) (st
 		return "", err
 	}
 
+	// For `devbox shellenv`, only emit the variables that Devbox actually adds
+	// or changes relative to the current shell. Re-exporting unrelated variables
+	// (e.g. HOSTNAME, LANG) is redundant, and can fail when the user's shell
+	// marks some of them read-only (e.g. PROFILEREAD on openSUSE). See #2826.
+	// In pure mode we keep the full environment, since the goal there is a
+	// complete, self-contained environment rather than a diff.
+	if opts.OnlyModifiedEnv && !opts.EnvOptions.Pure {
+		envs = onlyModifiedEnvVars(envs, envir.PairsToMap(os.Environ()))
+	}
+
 	// Use the appropriate export format based on shell type
 	var envStr string
 	if opts.ShellFormat == devopt.ShellFormatNushell {
-		envStr = exportifyNushell(envs)
+		envStr = exportifyNushell(d.stderr, envs)
 	} else {
-		envStr = exportify(envs)
+		envStr = exportify(d.stderr, envs)
 	}
 
 	if opts.RunHooks {
@@ -409,7 +472,30 @@ func (d *Devbox) shellEnvHashKey() string {
 func (d *Devbox) Info(ctx context.Context, pkg string, markdown bool) (string, error) {
 	ctx, task := trace.NewTask(ctx, "devboxInfo")
 	defer task.End()
+	return packageInfo(ctx, pkg, markdown, d.projectDir, d.lockfile)
+}
 
+// PackageInfo returns the same information as [Devbox.Info] without
+// requiring a devbox project. Plugin paths shown in the output are relative
+// to the current directory.
+func PackageInfo(ctx context.Context, pkg string, markdown bool) (string, error) {
+	ctx, task := trace.NewTask(ctx, "devboxPackageInfo")
+	defer task.End()
+
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", errors.WithStack(err)
+	}
+	return packageInfo(ctx, pkg, markdown, dir, noProjectLocker{dir: dir})
+}
+
+func packageInfo(
+	ctx context.Context,
+	pkg string,
+	markdown bool,
+	projectDir string,
+	locker lock.Locker,
+) (string, error) {
 	name, version, isVersioned := searcher.ParseVersionedPackage(pkg)
 	if !isVersioned {
 		name = pkg
@@ -440,8 +526,8 @@ func (d *Devbox) Info(ctx context.Context, pkg string, markdown bool) (string, e
 	)
 	readme, err := plugin.Readme(
 		ctx,
-		devpkg.PackageFromStringWithDefaults(pkg, d.lockfile),
-		d.projectDir,
+		devpkg.PackageFromStringWithDefaults(pkg, locker),
+		projectDir,
 		markdown,
 	)
 	if err != nil {
@@ -484,6 +570,7 @@ func (d *Devbox) GenerateDevcontainer(ctx context.Context, generateOpts devopt.G
 		IsDevcontainer: true,
 		Pkgs:           d.AllPackageNamesIncludingRemovedTriggerPackages(),
 		LocalFlakeDirs: d.getLocalFlakesDirs(),
+		ConfigFileName: d.cfg.Root.FileName(),
 	}
 
 	// generate dockerfile
@@ -523,6 +610,7 @@ func (d *Devbox) GenerateDockerfile(ctx context.Context, generateOpts devopt.Gen
 		IsDevcontainer: false,
 		Pkgs:           d.AllPackageNamesIncludingRemovedTriggerPackages(),
 		LocalFlakeDirs: d.getLocalFlakesDirs(),
+		ConfigFileName: d.cfg.Root.FileName(),
 	}
 
 	scripts := d.cfg.Scripts()
@@ -707,14 +795,6 @@ func (d *Devbox) computeEnv(
 		return nil, err
 	}
 
-	// check if contents of .envrc is old and print warning
-	if !usePrintDevEnvCache {
-		err := d.checkOldEnvrc()
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	slog.Debug("current environment PATH", "path", env["PATH"])
 
 	originalEnv := make(map[string]string, len(env))
@@ -729,6 +809,9 @@ func (d *Devbox) computeEnv(
 		for k, v := range nixEnv {
 			env[k] = v
 		}
+
+		// Let user-set passthrough vars win over Nix fallbacks.
+		preservePassthroughEnvVars(env, originalEnv)
 	}
 	slog.Debug("nix environment PATH", "path", env["PATH"])
 
@@ -749,7 +832,7 @@ func (d *Devbox) computeEnv(
 	env["DEVBOX_PACKAGES_DIR"] = d.projectDir + "/" + nix.ProfilePath
 
 	// Include env variables in devbox.json
-	configEnv, err := d.configEnvs(ctx, env)
+	configEnv, err := d.configEnvs(env)
 	if err != nil {
 		return nil, err
 	}
@@ -811,6 +894,18 @@ func (d *Devbox) computeEnv(
 
 	slog.Debug("computed environment PATH", "path", env["PATH"])
 
+	// Expose the Devbox profile's share directory through XDG_DATA_DIRS so that
+	// data files installed by packages are discoverable inside the Devbox
+	// environment. Most notably this includes shell completions (which Nix
+	// packages install under share/bash-completion/completions), but also man
+	// pages, icons, and other XDG data. Tools such as bash-completion look these
+	// up via XDG_DATA_DIRS, so without the profile's share directory the
+	// completions shipped by packages like kubectl are never loaded. This is
+	// done even in --pure mode so completions keep working there too.
+	// See https://github.com/jetify-com/devbox/issues/2776
+	profileShareDir := filepath.Join(d.projectDir, nix.ProfilePath, "share")
+	env["XDG_DATA_DIRS"] = envpath.JoinPathLists(profileShareDir, env["XDG_DATA_DIRS"])
+
 	if !envOpts.Pure {
 		// preserve the original XDG_DATA_DIRS by prepending to it
 		env["XDG_DATA_DIRS"] = envpath.JoinPathLists(env["XDG_DATA_DIRS"], os.Getenv("XDG_DATA_DIRS"))
@@ -830,12 +925,23 @@ func (d *Devbox) ensureStateIsUpToDateAndComputeEnv(
 	envOpts devopt.EnvOptions,
 ) (map[string]string, error) {
 	defer debug.FunctionTimer().End()
+	// The status computed here is reused by ensureStateIsUpToDate below.
+	defer d.invalidateStateStatus()
 
-	upToDate, err := d.lockfile.IsUpToDateAndInstalled(isFishShell())
+	status, err := d.stateStatus()
 	if err != nil {
 		return nil, err
 	}
-	if !upToDate {
+	if envOpts.SkipRecompute && status == lock.StateNonNixStale {
+		// Refreshing the non-Nix state doesn't run Nix and is cheap, so do it
+		// even when the caller asked to skip the (expensive) recompute.
+		if err := d.refreshNonNixState(ctx); err != nil {
+			return nil, err
+		}
+		d.invalidateStateStatus()
+		status = lock.StateUpToDate
+	}
+	if status != lock.StateUpToDate {
 		if envOpts.Hooks.OnStaleState != nil {
 			envOpts.Hooks.OnStaleState()
 		}
@@ -867,6 +973,26 @@ func (d *Devbox) ensureStateIsUpToDateAndComputeEnv(
 	// doing some non-nix work twice if lockfile is not up to date.
 	// TODO: Improve this to avoid extra work.
 	return d.computeEnv(ctx, true /*usePrintDevEnvCache*/, envOpts)
+}
+
+// stateStatus returns lockfile.StateStatus, memoized until the next
+// invalidateStateStatus. Callers that populate the cache must invalidate it
+// when they return, so that the cached value never outlives a change to the
+// config, lockfile or state.
+func (d *Devbox) stateStatus() (lock.StateStatus, error) {
+	if d.cachedStateStatus != nil {
+		return *d.cachedStateStatus, nil
+	}
+	status, err := d.lockfile.StateStatus(isFishShell())
+	if err != nil {
+		return status, err
+	}
+	d.cachedStateStatus = &status
+	return status, nil
+}
+
+func (d *Devbox) invalidateStateStatus() {
+	d.cachedStateStatus = nil
 }
 
 func (d *Devbox) nixPrintDevEnvCachePath() string {
@@ -946,38 +1072,10 @@ func (d *Devbox) findPackageByName(name string) (*devpkg.Package, error) {
 	}
 	if len(results) == 0 {
 		return nil, usererr.WithUserMessage(
-			searcher.ErrNotFound, "no package found with name %s", name)
+			searcher.ErrNotFound, "no package found with name %s", name,
+		)
 	}
 	return lo.Keys(results)[0], nil
-}
-
-func (d *Devbox) checkOldEnvrc() error {
-	envrcPath := filepath.Join(d.ProjectDir(), ".envrc")
-	noUpdate, err := strconv.ParseBool(os.Getenv("DEVBOX_NO_ENVRC_UPDATE"))
-	if err != nil {
-		// DEVBOX_NO_ENVRC_UPDATE is either not set or invalid
-		// so we consider it the same as false
-		noUpdate = false
-	}
-	// check if user has an old version of envrc
-	if fileutil.Exists(envrcPath) && !noUpdate {
-		isNewEnvrc, err := fileutil.FileContains(
-			envrcPath,
-			"eval \"$(devbox generate direnv --print-envrc)\"",
-		)
-		if err != nil {
-			return err
-		}
-		if !isNewEnvrc {
-			ux.Fwarningf(
-				d.stderr,
-				"Your .envrc file seems to be out of date. "+
-					"Run `devbox generate direnv --force` to update it.\n"+
-					"Or silence this warning by setting DEVBOX_NO_ENVRC_UPDATE=1 env variable.\n",
-			)
-		}
-	}
-	return nil
 }
 
 // configEnvs takes the existing environment (nix + plugin) and adds env
@@ -987,40 +1085,31 @@ func (d *Devbox) checkOldEnvrc() error {
 // allow env variables from outside the shell to be referenced so
 // no leaked variables are caused by this function.
 func (d *Devbox) configEnvs(
-	ctx context.Context,
 	existingEnv map[string]string,
 ) (map[string]string, error) {
 	defer debug.FunctionTimer().End()
 	env := map[string]string{}
-	if d.cfg.IsEnvsecEnabled() {
-		secrets, err := d.Secrets(ctx)
-		// TODO: replace this with error.Is check once envsec exports it.
-		if err != nil && !strings.Contains(err.Error(), "project not initialized") {
-			return nil, err
-		} else if err != nil {
-			ux.Fwarningf(
-				d.stderr,
-				"Ignoring env_from directive. jetify cloud secrets is not "+
-					"initialized. Run `devbox secrets init` to initialize it.\n",
-			)
-		} else {
-			cloudSecrets, err := secrets.List(ctx)
-			if err != nil {
-				ux.Fwarningf(
-					os.Stderr,
-					"Error reading secrets from jetify cloud: %s\n\n",
-					err,
-				)
-			} else {
-				for _, secret := range cloudSecrets {
-					env[secret.Name] = secret.Value
-				}
-			}
-		}
+	if d.cfg.IsJetifyCloudEnvFrom() {
+		ux.Fwarningf(
+			d.stderr,
+			"Ignoring env_from = %q. Jetify Cloud secrets are no longer "+
+				"supported by Devbox.\n",
+			d.cfg.Root.EnvFrom,
+		)
 	} else if d.cfg.Root.IsdotEnvEnabled() {
 		// if env_from points to a .env file, parse and add it
 		parsedEnvs, err := d.cfg.Root.ParseEnvsFromDotEnv()
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// A missing env_from file should not stop Devbox from enabling the
+			// environment. The referenced file is often untracked and may be
+			// created by a command in init_hook (e.g. `cp -n .env.example
+			// .env`). Warn and continue instead of erroring out. See #2504.
+			ux.Fwarningf(
+				d.stderr,
+				"Ignoring env_from directive: file %q does not exist.\n",
+				d.cfg.Root.EnvFrom,
+			)
+		} else if err != nil {
 			// it's fine to include the error ParseEnvsFromDotEnv here because
 			// the error message is relevant to the user
 			return nil, usererr.New(
@@ -1034,9 +1123,8 @@ func (d *Devbox) configEnvs(
 		}
 	} else if d.cfg.Root.EnvFrom != "" {
 		return nil, usererr.New(
-			"unknown env_from value: %s. Supported values are: \"%q\" or a path to a file ending in \".env\"",
+			"unknown env_from value: %s. It must be a path to a file ending in \".env\"",
 			d.cfg.Root.EnvFrom,
-			configfile.JetifyCloudEnvFromValue,
 		)
 	}
 	for k, v := range d.cfg.Env() {
@@ -1070,8 +1158,9 @@ var ignoreCurrentEnvVar = map[string]bool{
 // ignoreDevEnvVar contains environment variables that Devbox should remove from
 // the slice of [Devbox.PrintDevEnv] variables before sourcing them.
 //
-// This list comes directly from the "nix develop" source:
+// Most of this list comes directly from the "nix develop" source:
 // https://github.com/NixOS/nix/blob/f08ad5bdbac02167f7d9f5e7f9bab57cf1c5f8c4/src/nix/develop.cc#L257-L275
+// Entries not in that list are called out below.
 var ignoreDevEnvVar = map[string]bool{
 	"BASHOPTS":           true,
 	"HOME":               true,
@@ -1082,13 +1171,37 @@ var ignoreDevEnvVar = map[string]bool{
 	"PPID":               true,
 	"SHELL":              true,
 	"SHELLOPTS":          true,
-	"TEMP":               true,
-	"TEMPDIR":            true,
-	"TERM":               true,
-	"TMP":                true,
-	"TMPDIR":             true,
-	"TZ":                 true,
-	"UID":                true,
+
+	// SOURCE_DATE_EPOCH is set by the nixpkgs stdenv to a fixed timestamp
+	// (315532800 = 1980-01-01) for reproducible builds. Leaking it into the
+	// interactive shell makes timestamp-respecting tools (docker build, tar,
+	// gzip) stamp output with 1980 -- e.g. Docker images shown as created "45
+	// years ago". Ignore it like HOME/TMPDIR; users can still set it explicitly
+	// via devbox.json's env. See https://github.com/jetify-com/devbox/issues/2597.
+	"SOURCE_DATE_EPOCH": true,
+
+	"TEMP":    true,
+	"TEMPDIR": true,
+	"TERM":    true,
+	"TMP":     true,
+	"TMPDIR":  true,
+	"TZ":      true,
+	"UID":     true,
+}
+
+// passthroughEnvVars are vars that Nix setup hooks only set as a fallback
+// (e.g. cacert's `${NIX_SSL_CERT_FILE:-...}`). print-dev-env can't see the
+// user's value, so we restore it ourselves. See #2604.
+var passthroughEnvVars = []string{"NIX_SSL_CERT_FILE", "SSL_CERT_FILE"}
+
+// preservePassthroughEnvVars copies non-empty passthroughEnvVars from userEnv
+// into env.
+func preservePassthroughEnvVars(env, userEnv map[string]string) {
+	for _, key := range passthroughEnvVars {
+		if val := userEnv[key]; val != "" {
+			env[key] = val
+		}
+	}
 }
 
 func (d *Devbox) ProjectDirHash() string {
@@ -1151,13 +1264,10 @@ func (d *Devbox) Lockfile() *lock.File {
 
 func (d *Devbox) RunXPaths(ctx context.Context) (string, error) {
 	runxBinPath := filepath.Join(d.projectDir, ".devbox", "virtenv", "runx", "bin")
-	if err := os.RemoveAll(runxBinPath); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(runxBinPath, 0o755); err != nil {
-		return "", err
-	}
 
+	// Map of symlink name -> target for every runx binary. If two packages
+	// provide a binary with the same name, the first one wins.
+	links := map[string]string{}
 	for _, pkg := range d.InstallablePackages() {
 		if !pkg.IsRunX() {
 			continue
@@ -1177,15 +1287,66 @@ func (d *Devbox) RunXPaths(ctx context.Context) (string, error) {
 				return "", err
 			}
 			for _, file := range files {
-				src := filepath.Join(path, file.Name())
-				dst := filepath.Join(runxBinPath, file.Name())
-				if err := os.Symlink(src, dst); err != nil && !errors.Is(err, os.ErrExist) {
-					return "", err
+				if _, ok := links[file.Name()]; !ok {
+					links[file.Name()] = filepath.Join(path, file.Name())
 				}
 			}
 		}
 	}
+	// Most projects have no runx packages. Don't touch the filesystem for
+	// them unless a previous run left links behind that need removing.
+	if len(links) == 0 && !fileutil.Exists(runxBinPath) {
+		return runxBinPath, nil
+	}
+	if err := syncSymlinks(runxBinPath, links); err != nil {
+		return "", err
+	}
 	return runxBinPath, nil
+}
+
+// syncSymlinks makes dir contain exactly the symlinks in links (name ->
+// target). It reconciles the directory in place instead of recreating it so
+// that concurrent devbox processes (and running shells that have dir in their
+// PATH) never observe it missing or half-populated.
+func syncSymlinks(dir string, links map[string]string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		want, ok := links[name]
+		if ok && isSymlinkTo(filepath.Join(dir, name), want) {
+			continue
+		}
+		err := os.RemoveAll(filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+
+	for name, target := range links {
+		dst := filepath.Join(dir, name)
+		err := os.Symlink(target, dst)
+		if err == nil {
+			continue
+		}
+		// Another process may have created the link first.
+		if errors.Is(err, os.ErrExist) && isSymlinkTo(dst, target) {
+			continue
+		}
+		return err
+	}
+	return nil
+}
+
+func isSymlinkTo(path, target string) bool {
+	got, err := os.Readlink(path)
+	return err == nil && got == target
 }
 
 func validateEnvironment(environment string) (string, error) {
