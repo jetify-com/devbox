@@ -2,8 +2,8 @@
   "lockfile_version": "1",
   "packages": {
     "bundler@latest": {
-      "last_modified": "2026-03-21T07:29:51Z",
-      "resolved": "github:NixOS/nixpkgs/09061f748ee21f68a089cd5d91ec1859cd93d0be#bundler",
+      "last_modified": "2026-08-27T07:16:00Z",
+      "resolved": "github:NixOS/nixpkgs/c27cdad491a991b11ed731760aa2ef8db0cb0410#bundler",
       "source": "devbox-search",
       "version": "2.7.2",
       "systems": {
@@ -11,41 +11,41 @@
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/gbx73y8di7f17i727k6s0l2f1618pza8-bundler-2.7.2",
+              "path": "/nix/store/4f6n4crykpv0wyxp8qj8rl8k7gcn6cq6-bundler-2.7.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/gbx73y8di7f17i727k6s0l2f1618pza8-bundler-2.7.2"
+          "store_path": "/nix/store/4f6n4crykpv0wyxp8qj8rl8k7gcn6cq6-bundler-2.7.2"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/qb2ksb9khr8dpc46h2ajg85zirgz136k-bundler-2.7.2",
+              "path": "/nix/store/37kfl1rx0nabihqzxvpy4hccc1qfic24-bundler-2.7.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/qb2ksb9khr8dpc46h2ajg85zirgz136k-bundler-2.7.2"
+          "store_path": "/nix/store/37kfl1rx0nabihqzxvpy4hccc1qfic24-bundler-2.7.2"
         },
         "x86_64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/b04xgfhjcgg1cl1h2bpjm3fds46vgd1w-bundler-2.7.2",
+              "path": "/nix/store/ww85ffrswh2lmmg7fi7jngx34mg5hp5v-bundler-2.7.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/b04xgfhjcgg1cl1h2bpjm3fds46vgd1w-bundler-2.7.2"
+          "store_path": "/nix/store/ww85ffrswh2lmmg7fi7jngx34mg5hp5v-bundler-2.7.2"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/bc7ankvbv1s5shlllxxlcsgdj0b16p36-bundler-2.7.2",
+              "path": "/nix/store/cj57rfh9r6f4453lwxpy530cpwkvijsm-bundler-2.7.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/bc7ankvbv1s5shlllxxlcsgdj0b16p36-bundler-2.7.2"
+          "store_path": "/nix/store/cj57rfh9r6f4453lwxpy530cpwkvijsm-bundler-2.7.2"
         }
       }
     },
