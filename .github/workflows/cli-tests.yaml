@@ -59,7 +59,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: ./go.mod
       - name: Build devbox
@@ -77,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: crate-ci/typos@v1.16.26
+      - uses: crate-ci/typos@v1.51.1
 
   flake-test:
     name: Test Flake Build
@@ -86,7 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install devbox
-        uses: jetify-com/devbox-install-action@jl/migrate-installer
+        uses: jetify-com/devbox-install-action@v0.16.0
         with:
           enable-cache: true
       - name: Build flake
@@ -95,7 +95,90 @@ jobs:
             echo "::warning::If this fails, you probably have to run 'devbox run update-hash'"
             exit 1
           fi
-      - run: ./result/bin/devbox version
+      - name: Check the flake's version
+        run: |
+          version="$(./result/bin/devbox version)"
+          last_tag="$(sed -n 's/^ *lastTag = "\(.*\)";/\1/p' flake.nix)"
+          echo "flake devbox version: ${version}, flake.nix lastTag: ${last_tag}"
+          if [ "${version}" != "${last_tag}" ]; then
+            echo "::error::The flake build reports ${version}, but flake.nix lastTag is ${last_tag}. Are the -X ldflags in flake.nix still right?"
+            exit 1
+          fi
+          # A release tag must build a flake that reports that tag, or nixpkgs
+          # and `nix run github:jetify-com/devbox/<tag>` get the old version.
+          # Edge tags are snapshots of main and don't bump lastTag.
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF_NAME}" != *edge* ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [ "${version}" != "${tag}" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} builds a flake that reports ${version}. Merge the flake bump PR (lastTag = \"${tag}\") before tagging."
+              exit 1
+            fi
+          fi
+
+  # Builds devbox with goreleaser (the same config, ldflags and launcher as an
+  # official release), installs it with install.sh, and runs it through
+  # init/add/run. Everything else in this workflow tests a plain `go build`, so
+  # this is the only check that the binary users download actually works. It
+  # doesn't depend on build-devbox so that it can start right away: macOS runner
+  # slots are what bound this workflow's wall-clock time.
+  smoke:
+    name: Release smoke test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ./go.mod
+      - name: Pick the version to stamp
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-smoke.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "SMOKE_VERSION=${version}" >> "${GITHUB_ENV}"
+      - name: Build with goreleaser (this platform only)
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          # Pinned so an unreviewed goreleaser release can't change the dist/
+          # layout or archive names (devbox_<version>_<os>_<arch>.tar.gz,
+          # checksums.txt) that install.sh and internal/launcher rely on.
+          # To bump: change every pin (cli-release.yml release,
+          # cli-tests.yaml smoke) in one PR so the "Release smoke test" job
+          # exercises the new version before a release uses it.
+          version: v2.20.2
+          args: build --snapshot --single-target --clean
+        env:
+          # .goreleaser.yaml stamps snapshots with SNAPSHOT_VERSION.
+          SNAPSHOT_VERSION: ${{ env.SMOKE_VERSION }}
+          # Leave telemetry off in test builds.
+          SENTRY_DSN: ""
+          TELEMETRY_KEY: ""
+      - name: Package it like a release
+        run: |
+          bin="$(find dist -type f -name devbox | head -n 1)"
+          if [ -z "${bin}" ]; then
+            echo "::error::goreleaser didn't build a devbox binary"
+            exit 1
+          fi
+          archive="devbox_${SMOKE_VERSION}_$(go env GOOS)_$(go env GOARCH).tar.gz"
+          mkdir smoke-dist
+          tar -C "$(dirname "${bin}")" -czf "smoke-dist/${archive}" devbox
+          (cd smoke-dist && shasum -a 256 "${archive}" > checksums.txt && cat checksums.txt)
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+          extra-conf: |
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+      - name: Smoke test
+        run: scripts/smoke-test.sh --project smoke-dist "${SMOKE_VERSION}"
 
   golangci-lint:
     strategy:
@@ -106,13 +189,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install devbox
-        uses: jetify-com/devbox-install-action@jl/migrate-installer
-        with:
-          enable-cache: true
-
+      # Must be restored before installing devbox: the install action runs our
+      # init_hook (`go install tool`), which populates ~/go/pkg/mod. Restoring
+      # the cache on top of that fails with "Cannot open: File exists".
       - name: Mount golang cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/golangci-lint
@@ -120,11 +201,20 @@ jobs:
             ~/go/pkg
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
 
+      - name: Install devbox
+        uses: jetify-com/devbox-install-action@v0.16.0
+        with:
+          enable-cache: true
+
       - run:  devbox run lint
 
   test:
     needs: build-devbox
     strategy:
+      # One failing shard shouldn't cancel the rest. This matrix gates releases
+      # via `cli-release`, so when it goes red we need the full picture of what
+      # broke, not just the first shard to fail.
+      fail-fast: false
       matrix:
         is-main:
           - ${{ github.ref == 'refs/heads/main' && 'is-main' || 'not-main' }}
@@ -148,8 +238,10 @@ jobs:
         # specifying a Nix version, re-add the matrix here and wire it into the
         # "Install devbox" step.
         exclude:
-          # Only runs tests on macos if explicitly requested, or on a schedule
-          - os: "${{ (inputs.run-mac-tests || github.event.schedule != '') && 'dummy' || 'macos-latest' }}"
+          # Only runs tests on macos if explicitly requested, on a schedule, or
+          # on an automatic release PR (release-weekly.yml). Release PRs gate on
+          # macOS so a macOS failure blocks the merge before anything is tagged.
+          - os: "${{ (inputs.run-mac-tests || github.event.schedule != '' || startsWith(github.head_ref, 'bump-flake-')) && 'dummy' || 'macos-latest' }}"
 
 
     runs-on: ${{ matrix.os }}
@@ -172,7 +264,7 @@ jobs:
 
       - uses: actions/checkout@v7
       - name: Mount golang cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/go-build
@@ -188,7 +280,7 @@ jobs:
             brew install dash zsh
           fi
       - name: Install devbox
-        uses: jetify-com/devbox-install-action@jl/migrate-installer
+        uses: jetify-com/devbox-install-action@v0.16.0
         with:
           enable-cache: true
       - name: Setup Nix GitHub authentication
@@ -247,10 +339,13 @@ jobs:
   # "test (not-main, ubuntu-latest, project-tests-off, 0)"), branch protection
   # should require this stable `test-result` check instead of the individual
   # matrix jobs.
+  #
+  # It also requires the release smoke test, which exercises the binary as
+  # it's shipped rather than a plain `go build`.
   test-result:
     name: test-result
     if: always()
-    needs: test
+    needs: [test, smoke]
     runs-on: ubuntu-latest
     steps:
       - name: Check that all test shards passed
@@ -259,6 +354,14 @@ jobs:
           echo "Aggregate result of the test matrix: $result"
           if [ "$result" != "success" ]; then
             echo "::error::One or more test shards did not succeed ($result)."
+            exit 1
+          fi
+      - name: Check that the release smoke test passed
+        run: |
+          result="${{ needs.smoke.result }}"
+          echo "Result of the release smoke test: $result"
+          if [ "$result" != "success" ]; then
+            echo "::error::The release smoke test did not succeed ($result)."
             exit 1
           fi
 
@@ -316,7 +419,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        nix-version: [2.18.0, 2.19.2, 2.24.7, 2.30.2]
+        nix-version: [2.18.0, 2.19.2, 2.24.7, 2.30.2, 2.35.4]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -329,14 +432,17 @@ jobs:
           chmod +x ./devbox
           sudo mv ./devbox /usr/local/bin/
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v4
+        uses: DeterminateSystems/nix-installer-action@v23
         with:
+          # Install upstream Nix (from nix-package-url below), not Determinate
+          # Nix. The installer defaults to Determinate Nix otherwise.
+          determinate: false
           logger: pretty
           # access-tokens is written to the system-wide /etc/nix/nix.conf so both
           # the Nix client and daemon authenticate to GitHub and avoid the
           # anonymous API rate limit (HTTP 403) when resolving `github:` flake refs.
           extra-conf: |
-            experimental-features = ca-derivations fetch-closure
+            experimental-features = ca-derivations
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
           nix-package-url: https://releases.nixos.org/nix/nix-${{ matrix.nix-version }}/nix-${{ matrix.nix-version }}-${{ runner.arch == 'X64' && 'x86_64' || 'aarch64' }}-${{ runner.os == 'macOS' && 'darwin' || 'linux' }}.tar.xz
       - name: Run devbox install, devbox run, devbox rm

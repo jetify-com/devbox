@@ -144,12 +144,12 @@ func (c *configAST) appendPackageToArray(arr *hujson.Array, versionedName string
 }
 
 // removePackage removes a package from the packages field.
-func (c *configAST) removePackage(name string) {
+func (c *configAST) removePackage(name, version string) {
 	switch val := c.packagesField(false).Value.Value.(type) {
 	case *hujson.Object:
 		c.removePackageMember(val, name)
 	case *hujson.Array:
-		c.removePackageElement(val, name)
+		c.removePackageElement(val, name, version)
 	default:
 		panic("packages field must be an object or array")
 	}
@@ -164,8 +164,8 @@ func (c *configAST) removePackageMember(pkgs *hujson.Object, name string) {
 	pkgs.Members = slices.Delete(pkgs.Members, i, i+1)
 }
 
-func (c *configAST) removePackageElement(arr *hujson.Array, name string) {
-	i := c.packageElementIndex(arr, name)
+func (c *configAST) removePackageElement(arr *hujson.Array, name, version string) {
+	i := c.packageElementIndex(arr, name, version)
 	if i == -1 {
 		return
 	}
@@ -217,7 +217,8 @@ func (c *configAST) appendAllowInsecure(name, fieldName string, whitelist []stri
 	c.appendStringSliceField(name, fieldName, whitelist)
 }
 
-// removePatch removes the patch field from the named package.
+// removePatch removes the patch field and the deprecated patch_glibc field
+// from the named package.
 func (c *configAST) removePatch(name string) {
 	pkgs := c.packagesField(false)
 	obj, ok := pkgs.Value.Value.(*hujson.Object)
@@ -236,13 +237,15 @@ func (c *configAST) removePatch(name string) {
 		// Package is a string, not an object.
 		return
 	}
-	i = c.memberIndex(obj, "patch")
-	if i == -1 {
-		// Patch field doesn't exist.
+	n := len(obj.Members)
+	obj.Members = slices.DeleteFunc(obj.Members, func(m hujson.ObjectMember) bool {
+		field := m.Name.Value.(hujson.Literal).String()
+		return field == "patch" || field == "patch_glibc" // patch_glibc is deprecated
+	})
+	if len(obj.Members) == n {
+		// Neither field exists.
 		return
 	}
-
-	obj.Members = slices.Delete(obj.Members, i, i+1)
 	c.root.Format()
 }
 
@@ -351,11 +354,12 @@ func (*configAST) memberIndex(obj *hujson.Object, name string) int {
 }
 
 // packageElementIndex returns the index of a package from an array of
-// versionedName strings.
-func (*configAST) packageElementIndex(arr *hujson.Array, name string) int {
+// versionedName strings. Both the name and version must match, since the
+// array may contain the same package at different versions.
+func (*configAST) packageElementIndex(arr *hujson.Array, name, version string) int {
 	return slices.IndexFunc(arr.Elements, func(v hujson.Value) bool {
-		elemName, _ := parseVersionedName(v.Value.(hujson.Literal).String())
-		return elemName == name
+		elemName, elemVersion := parseVersionedName(v.Value.(hujson.Literal).String())
+		return elemName == name && elemVersion == version
 	})
 }
 
@@ -393,6 +397,34 @@ func (c *configAST) appendStringSliceField(name, fieldName string, fieldValues [
 		arr.Elements = append(arr.Elements, hujson.Value{Value: hujson.String(p)})
 	}
 	c.root.Format()
+}
+
+// objectKeysInOrder walks the AST to the object at the given path and returns
+// its member names in the order they appear in the file. It returns nil if the
+// path doesn't resolve to an object (for example, when the field is missing).
+func (c *configAST) objectKeysInOrder(path ...string) []string {
+	elem := c.root
+	for _, key := range path {
+		obj, ok := elem.Value.(*hujson.Object)
+		if !ok {
+			return nil
+		}
+		i := c.memberIndex(obj, key)
+		if i == -1 {
+			return nil
+		}
+		elem = obj.Members[i].Value
+	}
+
+	obj, ok := elem.Value.(*hujson.Object)
+	if !ok {
+		return nil
+	}
+	names := make([]string, 0, len(obj.Members))
+	for i := range obj.Members {
+		names = append(names, obj.Members[i].Name.Value.(hujson.Literal).String())
+	}
+	return names
 }
 
 func (c *configAST) beforeComment(path ...any) []byte {
