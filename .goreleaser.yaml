@@ -15,6 +15,7 @@ builds:
       - -X go.jetify.com/devbox/internal/build.CommitDate={{.CommitDate}}
       - -X go.jetify.com/devbox/internal/build.SentryDSN={{ .Env.SENTRY_DSN }}
       - -X go.jetify.com/devbox/internal/build.TelemetryKey={{ .Env.TELEMETRY_KEY }}
+      - -X go.jetify.com/devbox/internal/build.Launcher=true
     env:
       - CGO_ENABLED=0
       - GO111MODULE=on
@@ -32,8 +33,11 @@ archives:
   - files:
       - no-files-will-match-* # Glob that does not match to create archive with only binaries.
     name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ if eq .Arch "arm" }}v{{ .Arm }}l{{ end }}'
+# Only the "Release smoke test" job in cli-tests builds snapshots. It stamps
+# them with the version it then checks for (there are no edge releases any
+# more).
 snapshot:
-  name_template: "{{ .Env.EDGE_TAG }}"
+  name_template: "{{ .Env.SNAPSHOT_VERSION }}"
 checksum:
   name_template: "checksums.txt"
   algorithm: sha256
@@ -75,7 +79,7 @@ announce:
 
       Updating:
       If you installed devbox via our recommended installer
-      (`curl -fsSL https://get.jetpack.io/devbox | bash`) you will get the new version
+      (`curl -fsSL https://raw.githubusercontent.com/jetify-com/devbox/main/install.sh | bash`) you will get the new version
       _automatically_, the next time you run `devbox`
 
       Thanks,

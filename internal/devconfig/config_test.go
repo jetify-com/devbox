@@ -3,6 +3,7 @@ package devconfig
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/pkg/errors"
 	"github.com/tailscale/hujson"
+	"go.jetify.com/devbox/internal/conf"
 	"go.jetify.com/devbox/internal/devconfig/configfile"
 	"go.jetify.com/devbox/internal/lock"
 	"go.jetify.com/devbox/nix/flake"
@@ -48,6 +50,45 @@ func TestOpen(t *testing.T) {
 			t.Errorf("filepath.Dir(cfg.Root.AbsRootPath) = %q, want %q", gotDir, root)
 		}
 	})
+}
+
+func TestInitSave(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	root, _, _ := mkNestedDirs(t)
+
+	cfg, err := Init(root)
+	if err != nil {
+		t.Fatalf("Init(%q) error: %v", root, err)
+	}
+	cfg.Root.SetEnv(map[string]string{"FOO": "bar"})
+	if err := cfg.Root.Save(); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(cwd, configfile.DefaultName)); err == nil {
+		t.Errorf("Save() wrote %s to the working directory", configfile.DefaultName)
+	}
+	saved, err := Open(root)
+	if err != nil {
+		t.Fatalf("Open(%q) error: %v", root, err)
+	}
+	if got := saved.Root.Env["FOO"]; got != "bar" {
+		t.Errorf("saved config env FOO = %q, want %q", got, "bar")
+	}
+
+	// Saving a config that was opened from a file should overwrite that file.
+	saved.Root.SetEnv(map[string]string{"FOO": "baz"})
+	if err := saved.Root.Save(); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatalf("Open(%q) error: %v", root, err)
+	}
+	if got := reopened.Root.Env["FOO"]; got != "baz" {
+		t.Errorf("re-saved config env FOO = %q, want %q", got, "baz")
+	}
 }
 
 func TestOpenError(t *testing.T) {
@@ -622,6 +663,70 @@ func TestOSExpandIfPossible(t *testing.T) {
 				"FOO": "/my/config:/my/plugin:$FOO",
 			},
 		},
+		{
+			name: "default ignored when value is set",
+			env: map[string]string{
+				"FOO": "${BAR:-default}",
+			},
+			existingEnv: map[string]string{
+				"BAR": "bar_value",
+			},
+			want: map[string]string{
+				"FOO": "bar_value",
+			},
+		},
+		{
+			name: "default kept as template when value is missing",
+			env: map[string]string{
+				"FOO": "${BAR:-default}",
+				"BAZ": "prefix_${QUX:-}_suffix",
+			},
+			existingEnv: map[string]string{},
+			want: map[string]string{
+				"FOO": "${BAR:-default}",
+				"BAZ": "prefix_${QUX:-}_suffix",
+			},
+		},
+		{
+			name: "references in default resolved when possible",
+			env: map[string]string{
+				"FOO": "${MISSING:-$BASE}",
+				"BAR": "${MISSING:-${BASE}/x}",
+				"BAZ": "${MISSING:-$UNKNOWN}",
+			},
+			existingEnv: map[string]string{
+				"BASE": "base_value",
+			},
+			want: map[string]string{
+				"FOO": "${MISSING:-base_value}",
+				"BAR": "${MISSING:-base_value/x}",
+				"BAZ": "${MISSING:-${UNKNOWN}}",
+			},
+		},
+		{
+			name: "nested braced default with value set",
+			env: map[string]string{
+				"FOO": "${BAR:-${BAZ}}",
+			},
+			existingEnv: map[string]string{
+				"BAR": "bar_value",
+			},
+			want: map[string]string{
+				"FOO": "bar_value",
+			},
+		},
+		{
+			name: "plugin value overrides config default",
+			env: map[string]string{
+				"PORT": "${PORT:-8080}",
+			},
+			existingEnv: map[string]string{
+				"PORT": "9000",
+			},
+			want: map[string]string{
+				"PORT": "9000",
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -674,7 +779,8 @@ type testLockProject struct {
 	dir string
 }
 
-func (p *testLockProject) ConfigHash() (string, error) { return "", nil }
+func (p *testLockProject) ConfigHash() (string, error)    { return "", nil }
+func (p *testLockProject) NixConfigHash() (string, error) { return "", nil }
 
 func (p *testLockProject) Stdenv() flake.Ref                                        { return flake.Ref{} }
 func (p *testLockProject) AllPackageNamesIncludingRemovedTriggerPackages() []string { return nil }
@@ -694,5 +800,61 @@ func TestInitRefusesWhenJSONCExists(t *testing.T) {
 	// Init must not have created a devbox.json that would shadow the jsonc.
 	if _, err := os.Stat(filepath.Join(dir, configfile.DefaultName)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Init() created %s next to an existing %s", configfile.DefaultName, configfile.AltName)
+	}
+}
+
+// TestEnvDefaultsEndToEnd runs both expansion stages: merging plugin/config
+// env (OSExpandIfPossible) and then resolving against the inherited
+// environment (conf.OSExpandEnvMap).
+func TestEnvDefaultsEndToEnd(t *testing.T) {
+	pluginEnv := map[string]string{"BASE": "plugin_base"}
+	rootEnv := map[string]string{
+		"FROM_PLUGIN":  "${MISSING:-$BASE}",
+		"FROM_SHELL":   "${SHELL_VAR:-default}",
+		"NESTED":       "${MISSING:-${ALSO_MISSING:-deep}}",
+		"BRACED":       "${SHELL_VAR:-${BASE}}",
+		"SHELL_IN_DEF": "${MISSING:-$SHELL_VAR}",
+	}
+	merged := OSExpandIfPossible(pluginEnv, map[string]string{})
+	maps.Copy(merged, OSExpandIfPossible(rootEnv, merged))
+
+	got := conf.OSExpandEnvMap(merged, map[string]string{"SHELL_VAR": "from_shell"}, "/project")
+	want := map[string]string{
+		"BASE":         "plugin_base",
+		"FROM_PLUGIN":  "plugin_base",
+		"FROM_SHELL":   "from_shell",
+		"NESTED":       "deep",
+		"BRACED":       "from_shell",
+		"SHELL_IN_DEF": "from_shell",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("env mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Values substituted from plugins into a default must not change where the
+// default ends, even if they contain unbalanced braces.
+func TestEnvDefaultsWithBracesInPluginValue(t *testing.T) {
+	pluginEnv := map[string]string{"BASE": "a}b", "OPEN": "x{y"}
+	rootEnv := map[string]string{
+		"OVERRIDDEN":   "${OVERRIDE:-$BASE}",
+		"OVERRIDDEN2":  "${OVERRIDE:-$OPEN}",
+		"BALANCED":     "${OVERRIDE:-${BASE2:-{ok}}}",
+		"PLAIN_BRACES": "$BASE",
+	}
+	merged := OSExpandIfPossible(pluginEnv, map[string]string{})
+	maps.Copy(merged, OSExpandIfPossible(rootEnv, merged))
+
+	got := conf.OSExpandEnvMap(merged, map[string]string{"OVERRIDE": "chosen"}, "/project")
+	want := map[string]string{
+		"BASE":         "a}b",
+		"OPEN":         "x{y",
+		"OVERRIDDEN":   "chosen",
+		"OVERRIDDEN2":  "chosen",
+		"BALANCED":     "chosen",
+		"PLAIN_BRACES": "a}b",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("env mismatch (-want +got):\n%s", diff)
 	}
 }

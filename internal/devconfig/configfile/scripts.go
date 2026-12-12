@@ -106,6 +106,12 @@ func (c *ConfigFile) Scripts() Scripts {
 	// name take precedence.
 	if c.Shell != nil {
 		for name, commands := range c.Shell.Scripts {
+			if commands == nil {
+				// A JSON null script unmarshals to a nil pointer. Treat it as
+				// an empty script so validation reports it instead of
+				// panicking.
+				commands = &shellcmd.Commands{}
+			}
 			comments := ""
 			if c.ast != nil {
 				comments = string(c.ast.beforeComment("shell", "scripts", name))
@@ -118,6 +124,9 @@ func (c *ConfigFile) Scripts() Scripts {
 	}
 
 	for name, commands := range c.ScriptsField {
+		if commands == nil {
+			commands = &shellcmd.Commands{}
+		}
 		comments := ""
 		if c.ast != nil {
 			comments = string(c.ast.beforeComment("scripts", name))

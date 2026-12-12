@@ -70,6 +70,10 @@ type Nix struct {
 	// Logger logs information at [slog.LevelDebug] about Nix command
 	// starts and exits. If nil, it defaults to [slog.Default].
 	Logger *slog.Logger
+
+	// MaxAttempts is the default [Cmd.MaxAttempts] for commands created
+	// with [Nix.Command]. The zero value disables retries.
+	MaxAttempts int
 }
 
 // resolvePath resolves the path to the Nix executable. It returns n.Path if it
@@ -157,6 +161,10 @@ func (n *Nix) Version() string {
 // Info returns Nix version information. It caches the result after the first
 // call, which means it won't reflect any configuration changes to Nix. Create a
 // new Nix instance to retrieve uncached information.
+//
+// Info also caches the result on disk across processes. The disk cache is
+// invalidated when the Nix binary, its config files, or relevant environment
+// variables change.
 func (n *Nix) Info() (Info, error) {
 	// Create the command first, which will catch any errors finding the Nix
 	// executable outside of the once. This allows us to retry after
@@ -167,6 +175,18 @@ func (n *Nix) Info() (Info, error) {
 	}
 
 	n.infoOnce.Do(func() {
+		cache := newInfoCache()
+		cacheKey := infoCacheKey(cmd)
+		if info, ok := loadCachedInfo(cache, cacheKey); ok {
+			n.info = info
+			return
+		}
+		defer func() {
+			if n.infoErr == nil {
+				storeCachedInfo(cache, cacheKey, n.info, infoFiles(cmd, n.info))
+			}
+		}()
+
 		out, err := cmd.Output(context.Background())
 		if err != nil {
 			var exitErr *exec.ExitError
@@ -201,13 +221,6 @@ const (
 
 	MinVersion = Version2_18
 )
-
-// LixVersionWithoutFetchClosure is the first Lix version that removed
-// builtins.fetchClosure, which Devbox relies on to install packages from a
-// binary cache. Devbox is not compatible with Lix at or above this version.
-//
-// See https://lix.systems/blog/2026-03-25-lix-2.95-release/.
-const LixVersionWithoutFetchClosure = "2.95.0"
 
 // versionRegexp matches the first line of "nix --version" output.
 //
@@ -369,23 +382,6 @@ func (i Info) AtLeast(version string) bool {
 // itself as "Lix, like Nix" in the parenthetical of its "nix --version" output.
 func (i Info) IsLix() bool {
 	return strings.Contains(strings.ToLower(i.Implementation), "lix")
-}
-
-// SupportsFetchClosure reports whether the Nix installation provides
-// builtins.fetchClosure, which Devbox relies on to install packages from a
-// binary cache. The Lix fork removed fetchClosure in version 2.95, so Devbox is
-// not compatible with it (see LixVersionWithoutFetchClosure). When the version
-// cannot be determined, this returns true to avoid blocking on a false
-// positive.
-func (i Info) SupportsFetchClosure() bool {
-	if !i.IsLix() {
-		return true
-	}
-	// Compare against the lowest possible prerelease of the removal version
-	// (e.g. "2.95.0-0") so that Lix 2.95 prereleases, which have also dropped
-	// fetchClosure, are treated as unsupported. A plain "2.95.0" boundary would
-	// let them through, since semver sorts a prerelease below its release.
-	return !i.AtLeast(LixVersionWithoutFetchClosure + "-0")
 }
 
 // sourceProfileMutex guards against multiple goroutines attempting to source

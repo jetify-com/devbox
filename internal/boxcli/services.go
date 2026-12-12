@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.jetify.com/devbox/internal/devbox"
 	"go.jetify.com/devbox/internal/devbox/devopt"
+	"go.jetify.com/devbox/internal/services"
 )
 
 type servicesCmdFlags struct {
@@ -52,7 +53,7 @@ func (flags *serviceStopFlags) register(cmd *cobra.Command) {
 	)
 }
 
-func servicesCmd(persistentPreRunE ...cobraFunc) *cobra.Command {
+func servicesCmd() *cobra.Command {
 	flags := servicesCmdFlags{}
 	serviceUpFlags := serviceUpFlags{}
 	serviceStopFlags := serviceStopFlags{}
@@ -65,15 +66,7 @@ func servicesCmd(persistentPreRunE ...cobraFunc) *cobra.Command {
 			"the --env or --env-file flag. You may also override in devbox.json by " +
 			"using the `env` field or exporting an environment variable in the " +
 			"init hook.",
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			preruns := append([]cobraFunc{ensureNixInstalled}, persistentPreRunE...)
-			for _, fn := range preruns {
-				if err := fn(cmd, args); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
+		PersistentPreRunE: ensureNixInstalled,
 	}
 
 	attachCommand := &cobra.Command{
@@ -204,10 +197,19 @@ func startServices(cmd *cobra.Command, services []string, flags servicesCmdFlags
 
 func stopServices(
 	cmd *cobra.Command,
-	services []string,
+	serviceNames []string,
 	servicesFlags servicesCmdFlags,
 	flags serviceStopFlags,
 ) error {
+	if len(serviceNames) > 0 && flags.allProjects {
+		return errors.New("cannot use both services and --all-projects arguments simultaneously")
+	}
+	// --all-projects stops every running process manager, which is tracked
+	// globally, so it doesn't need a project.
+	if flags.allProjects && !hasProjectConfig(servicesFlags.config.path) {
+		return services.StopAllProcessManagers(cmd.Context(), cmd.ErrOrStderr())
+	}
+
 	env, err := servicesFlags.Env(servicesFlags.config.path)
 	if err != nil {
 		return err
@@ -222,11 +224,8 @@ func stopServices(
 		return errors.WithStack(err)
 	}
 
-	if len(services) > 0 && flags.allProjects {
-		return errors.New("cannot use both services and --all-projects arguments simultaneously")
-	}
 	return box.StopServices(
-		cmd.Context(), servicesFlags.runInCurrentShell, flags.allProjects, services...,
+		cmd.Context(), servicesFlags.runInCurrentShell, flags.allProjects, serviceNames...,
 	)
 }
 
