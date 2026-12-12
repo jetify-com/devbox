@@ -27,6 +27,12 @@ const (
 	// the file devbox.jsonc lets those tools highlight it correctly without any
 	// extra configuration. See https://github.com/jetify-com/devbox/issues/2602
 	AltName = "devbox.jsonc"
+
+	// ConfigSubdir is a subdirectory that Devbox also searches for a config
+	// file. It lets projects keep their root directory tidy by placing
+	// devbox.json inside a .config directory (e.g. .config/devbox.json)
+	// instead of at the top level. See jetify-com/devbox#2792.
+	ConfigSubdir = ".config"
 )
 
 // ValidNames are the config filenames devbox recognizes, in the order they are
