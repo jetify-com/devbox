@@ -164,6 +164,8 @@ var templateFuncs = template.FuncMap{
 	"json":     toJSON,
 	"contains": strings.Contains,
 	"debug":    debug.IsEnabled,
+
+	"storePathExpr": storePathExpr,
 }
 
 func makeFlakeFile(d devboxer, plan *flakePlan) error {
