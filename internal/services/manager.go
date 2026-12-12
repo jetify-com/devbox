@@ -26,6 +26,7 @@ const (
 	processComposeLogfile         = ".devbox/compose.log"
 	processComposeInternalLogfile = ".devbox/process-compose.log"
 	fileLockTimeout               = 5 * time.Second
+	fileLockRetryInterval         = 50 * time.Millisecond
 )
 
 type instance struct {
@@ -390,23 +391,31 @@ func GetProcessManagerPort(projectDir string) (int, error) {
 }
 
 func lockFile(file *os.File) error {
-	lockResult := make(chan error)
+	return lockFileWithTimeout(file, fileLockTimeout)
+}
 
-	go func() {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
-		lockResult <- err
-	}()
-
-	select {
-	case err := <-lockResult:
-		if err != nil {
+// lockFileWithTimeout takes an exclusive flock on file, retrying a
+// non-blocking attempt until timeout. It never leaves a blocking flock call
+// behind: a blocked call would outlive the timeout, leak its goroutine and
+// could take the lock on a file descriptor that has since been closed and
+// reused. On error the file is closed.
+func lockFileWithTimeout(file *os.File, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
 			file.Close()
 			return fmt.Errorf("failed to lock file: %w", err)
 		}
-		return nil
 
-	case <-time.After(fileLockTimeout):
-		file.Close()
-		return fmt.Errorf("process-compose file lock timed out after %d seconds", fileLockTimeout/time.Second)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			file.Close()
+			return fmt.Errorf("process-compose file lock timed out after %d seconds", timeout/time.Second)
+		}
+		time.Sleep(min(fileLockRetryInterval, remaining))
 	}
 }
