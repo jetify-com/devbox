@@ -177,6 +177,41 @@ func TestComputeEnvPreservesPassthroughEnvVars(t *testing.T) {
 		"the user's NIX_SSL_CERT_FILE should win over the nix dev-env value")
 }
 
+// Regression test for #3161. nixpkgs stdenv exports CONFIG_SHELL as its own
+// bash in the Nix store. That path is not a Devbox GC root, so after garbage
+// collection a cached print-dev-env still points at a missing binary, and
+// autoconf configure scripts (node-gyp) exec it.
+func TestComputeEnvIgnoresNixConfigShell(t *testing.T) {
+	const nixBash = "/nix/store/azk9ni0ks4gbvy7msvaz7j7h32zllpja-bash-5.3p9/bin/bash"
+
+	d := devboxForTesting(t)
+	d.nix = &testNixVars{vars: map[string]string{
+		"PATH":         "/tmp/my/path",
+		"CONFIG_SHELL": nixBash,
+		"HELLO":        "from-nix",
+	}}
+
+	t.Run("does not copy the nix store bash", func(t *testing.T) {
+		t.Setenv("CONFIG_SHELL", "")
+		require.NoError(t, os.Unsetenv("CONFIG_SHELL"))
+
+		env, err := d.computeEnv(t.Context(), false /*use cache*/, devopt.EnvOptions{})
+		require.NoError(t, err, "computeEnv should not fail")
+		_, ok := env["CONFIG_SHELL"]
+		assert.False(t, ok, "CONFIG_SHELL from print-dev-env should be ignored, got %q", env["CONFIG_SHELL"])
+		assert.Equal(t, "from-nix", env["HELLO"])
+	})
+
+	t.Run("keeps a CONFIG_SHELL already set by the user", func(t *testing.T) {
+		const userShell = "/usr/bin/bash"
+		t.Setenv("CONFIG_SHELL", userShell)
+
+		env, err := d.computeEnv(t.Context(), false /*use cache*/, devopt.EnvOptions{})
+		require.NoError(t, err, "computeEnv should not fail")
+		assert.Equal(t, userShell, env["CONFIG_SHELL"])
+	})
+}
+
 func devboxForTesting(t *testing.T) *Devbox {
 	path := t.TempDir()
 	_, err := devconfig.Init(path)
