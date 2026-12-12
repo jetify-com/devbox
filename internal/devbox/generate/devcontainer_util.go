@@ -22,6 +22,7 @@ import (
 
 	"github.com/samber/lo"
 	"go.jetify.com/devbox/internal/boxcli/usererr"
+	buildpkg "go.jetify.com/devbox/internal/build"
 	"go.jetify.com/devbox/internal/devbox/devopt"
 	"go.jetify.com/devbox/internal/devconfig/configfile"
 	"go.jetify.com/devbox/internal/searcher"
@@ -180,6 +181,7 @@ func CreateEnvrc(ctx context.Context, opts devopt.EnvrcOpts) error {
 	return t.Execute(file, map[string]string{
 		"EnvFlag":   strings.Join(flags, " "),
 		"ConfigDir": formatConfigDirArg(configDir),
+		"DocsURL":   buildpkg.DocsURL("ide-configuration/direnv/"),
 	})
 }
 
@@ -279,6 +281,7 @@ func EnvrcContent(w io.Writer, envFlags devopt.EnvFlags, configDir string) error
 		"EnvFlag":   envFlag,
 		"EnvFile":   envFlags.EnvFile,
 		"ConfigDir": formatConfigDirArg(configDir),
+		"DocsURL":   buildpkg.DocsURL("ide-configuration/direnv/"),
 	})
 }
 

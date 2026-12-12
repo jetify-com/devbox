@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"slices"
@@ -178,19 +177,19 @@ type debugMode struct {
 }
 
 func (d *debugMode) logToFile(msg string) {
-	// only write to file when --debugmode=true flag is passed
-	if d.enabled {
-		file, err := os.OpenFile(".devbox/extension.log", os.O_APPEND|os.O_WRONLY, 0o666)
-		if err != nil {
-			log.Fatal(err)
-		}
-		timestamp := time.Now().UTC().Format(time.RFC1123)
-		_, err = file.WriteString("[" + timestamp + "] " + msg + "\n")
-		if err != nil {
-			log.Fatal(err)
-		}
-		if err = file.Close(); err != nil {
-			log.Fatal(err)
-		}
+	if !d.enabled {
+		return
+	}
+	file, err := os.OpenFile(".devbox/extension.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o666)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	timestamp := time.Now().UTC().Format(time.RFC1123)
+	if _, err := file.WriteString("[" + timestamp + "] " + msg + "\n"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	if err := file.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 	}
 }
