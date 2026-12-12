@@ -15,6 +15,11 @@ type Opts struct {
 	IgnoreWarnings           bool
 	CustomProcessComposeFile string
 	Stderr                   io.Writer
+
+	// SkipVersionCheck skips enforcing devbox_version. Set it when opening a
+	// project incidentally (e.g. for telemetry or shell completion) rather
+	// than to run the user's command.
+	SkipVersionCheck bool
 }
 
 type ProcessComposeOpts struct {
@@ -42,16 +47,8 @@ type EnvrcOpts struct {
 }
 
 type PullboxOpts struct {
-	Overwrite   bool
-	URL         string
-	Credentials Credentials
-}
-
-type Credentials struct {
-	IDToken string
-	// TODO We can just parse these out, but don't want to add a dependency right now
-	Email string
-	Sub   string
+	Overwrite bool
+	URL       string
 }
 
 type AddOpts struct {
@@ -79,8 +76,15 @@ const (
 type EnvExportsOpts struct {
 	EnvOptions     EnvOptions
 	NoRefreshAlias bool
-	RunHooks       bool
-	ShellFormat    ShellFormat
+	// OnlyModifiedEnv restricts the exported variables to those that Devbox adds
+	// or changes relative to the current environment. It is used by
+	// `devbox shellenv` so it does not re-export unrelated (and possibly
+	// read-only) variables. It is ignored in pure mode, where the intent is to
+	// emit a complete, self-contained environment rather than a diff against the
+	// current shell.
+	OnlyModifiedEnv bool
+	RunHooks        bool
+	ShellFormat     ShellFormat
 }
 
 // EnvOptions configure the Devbox Environment in the `computeEnv` function.

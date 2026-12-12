@@ -18,7 +18,7 @@ If the opened workspace in VSCode has a devbox.json file, from command palette, 
 4. Close current VSCode window and reopen it in a devbox shell environment as if VSCode was opened from a devbox shell terminal.
 
 NOTE: Requires devbox CLI v0.5.5 and above
-  installed and in PATH. This feature is in beta. Please report any bugs/issues in [Github](https://github.com/jetify-com/devbox) or our [Discord](https://discord.gg/jetify).
+  installed and in PATH. This feature is in beta. Please report any bugs/issues in [Github](https://github.com/jetify-com/devbox) or our [Discord](https://discord.gg/agbskCJXk2).
 
 NOTE2: This feature works with Linux, MacOS, and Windows with WSL (project files should reside in WSL and devbox CLI needs to be installed and in PATH in WSL)
 
@@ -45,6 +45,10 @@ NOTE2: This feature works with Linux, MacOS, and Windows with WSL (project files
 No need to take any action for this feature. When writing a devbox.json, if this extension is installed, it will validate and highlight any disallowed fields or values on a devbox.json file.
 
 ---
+
+### Run init_hook on Reopen
+
+By default, `"Devbox: Reopen in Devbox Shell environment"` does not run your project's `init_hook`, so any environment variables it exports won't be present in the reopened window. Enable `devbox.runInitHookOnReopen` in extension settings to run the `init_hook` and include the variables it sets. Requires a devbox CLI version that supports `devbox integrate vscode --run-init-hook`.
 
 ### Debug Mode
 

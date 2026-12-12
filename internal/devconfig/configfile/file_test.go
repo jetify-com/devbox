@@ -4,6 +4,8 @@ package configfile
 import (
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -392,6 +394,26 @@ func TestRemovePackageArray(t *testing.T) {
 	}
 }
 
+func TestRemovePackageArraySameNameDifferentVersion(t *testing.T) {
+	in, want := parseConfigTxtarTest(t, `
+-- in --
+{
+  "packages": ["python@3.10", "python@3.11"]
+}
+-- want --
+{
+  "packages": ["python@3.10"]
+}`)
+
+	in.PackagesMutator.Remove("python@3.11")
+	if diff := cmp.Diff(want, in.Bytes(), optParseHujson()); diff != "" {
+		t.Errorf("wrong parsed config json (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(want, in.Bytes()); diff != "" {
+		t.Errorf("wrong raw config hujson (-want +got):\n%s", diff)
+	}
+}
+
 func TestRemovePackageLastElement(t *testing.T) {
 	in, want := parseConfigTxtarTest(t, `
 -- in --
@@ -622,6 +644,44 @@ func TestSetOutputs(t *testing.T) {
 	}
 }
 
+func TestSetOutputsTwice(t *testing.T) {
+	in, want := parseConfigTxtarTest(t, `
+-- in --
+{
+  "packages": {
+    "hello": {
+      "version": "latest"
+    }
+  }
+}
+-- want --
+{
+  "packages": {
+    "hello": {
+      "version": "latest",
+      "outputs": ["dev"]
+    }
+  }
+}`)
+
+	for range 2 {
+		err := in.PackagesMutator.SetOutputs(io.Discard, "hello@latest", []string{"dev"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, ok := in.GetPackage("hello@latest")
+	if !ok {
+		t.Fatal("package hello@latest not found")
+	}
+	if diff := cmp.Diff([]string{"dev"}, pkg.Outputs); diff != "" {
+		t.Errorf("wrong in-memory outputs (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(want, in.Bytes(), optParseHujson()); diff != "" {
+		t.Errorf("wrong parsed config json (-want +got):\n%s", diff)
+	}
+}
+
 func TestSetOutputsMigrateArray(t *testing.T) {
 	in, want := parseConfigTxtarTest(t, `
 -- in --
@@ -649,6 +709,47 @@ func TestSetOutputsMigrateArray(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, in.Bytes()); diff != "" {
 		t.Errorf("wrong raw config hujson (-want +got):\n%s", diff)
+	}
+}
+
+func TestSetPatchAutoRemovesPatchGlibc(t *testing.T) {
+	in, want := parseConfigTxtarTest(t, `
+-- in --
+{
+  "packages": {
+    "python": {
+      "version":     "latest",
+      "patch_glibc": true
+    }
+  }
+}
+-- want --
+{
+  "packages": {
+    "python": {
+      "version": "latest"
+    }
+  }
+}`)
+
+	err := in.PackagesMutator.SetPatch("python@latest", PatchAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, in.Bytes(), optParseHujson()); diff != "" {
+		t.Errorf("wrong parsed config json (-want +got):\n%s", diff)
+	}
+
+	reloaded, err := LoadBytes(in.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, ok := reloaded.GetPackage("python@latest")
+	if !ok {
+		t.Fatal("package python@latest not found")
+	}
+	if pkg.Patch != PatchAuto {
+		t.Errorf("reloaded patch = %q, want %q", pkg.Patch, PatchAuto)
 	}
 }
 
@@ -778,6 +879,55 @@ func TestNixpkgsValidation(t *testing.T) {
 				assert.Error(err)
 			} else {
 				assert.NoError(err)
+			}
+		})
+	}
+}
+
+func TestFileName(t *testing.T) {
+	testCases := map[string]struct {
+		absRootPath string
+		want        string
+	}{
+		"empty_falls_back_to_default": {"", DefaultName},
+		"json":                        {"/home/user/project/devbox.json", DefaultName},
+		"jsonc":                       {"/home/user/project/devbox.jsonc", AltName},
+	}
+
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			c := &ConfigFile{AbsRootPath: testCase.absRootPath}
+			if got := c.FileName(); got != testCase.want {
+				t.Errorf("FileName() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSaveToPreservesFileName(t *testing.T) {
+	testCases := map[string]struct {
+		absRootPath string
+		wantName    string
+	}{
+		"json":                 {"/anywhere/devbox.json", DefaultName},
+		"jsonc":                {"/anywhere/devbox.jsonc", AltName},
+		"no_path_uses_default": {"", DefaultName},
+	}
+
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			in, err := LoadBytes([]byte(`{"packages": []}`))
+			if err != nil {
+				t.Fatalf("LoadBytes error: %v", err)
+			}
+			in.AbsRootPath = testCase.absRootPath
+
+			dir := t.TempDir()
+			if err := in.SaveTo(dir); err != nil {
+				t.Fatalf("SaveTo(%q) error: %v", dir, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, testCase.wantName)); err != nil {
+				t.Errorf("expected %q to be written: %v", testCase.wantName, err)
 			}
 		})
 	}
