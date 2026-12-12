@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.jetify.com/devbox/internal/devbox"
 	"go.jetify.com/devbox/internal/devbox/devopt"
+	"go.jetify.com/devbox/internal/services"
 )
 
 type servicesCmdFlags struct {
@@ -36,19 +37,23 @@ func (flags *serviceUpFlags) register(cmd *cobra.Command) {
 			"compose-file.yaml|yml. Default is directory containing devbox.json",
 	)
 	cmd.Flags().BoolVarP(
-		&flags.background, "background", "b", false, "run service in background")
+		&flags.background, "background", "b", false, "run service in background",
+	)
 	cmd.Flags().StringArrayVar(
-		&flags.processComposeFlags, "pcflags", []string{}, "pass flags directly to process compose")
+		&flags.processComposeFlags, "pcflags", []string{}, "pass flags directly to process compose",
+	)
 	cmd.Flags().IntVarP(
-		&flags.pcport, "pcport", "p", 0, "specify the port for process-compose to use. You can also set the pcport by exporting DEVBOX_PC_PORT_NUM")
+		&flags.pcport, "pcport", "p", 0, "specify the port for process-compose to use. You can also set the pcport by exporting DEVBOX_PC_PORT_NUM",
+	)
 }
 
 func (flags *serviceStopFlags) register(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(
-		&flags.allProjects, "all-projects", false, "stop all running services across all your projects.\nThis flag cannot be used simultaneously with the [services] argument")
+		&flags.allProjects, "all-projects", false, "stop all running services across all your projects.\nThis flag cannot be used simultaneously with the [services] argument",
+	)
 }
 
-func servicesCmd(persistentPreRunE ...cobraFunc) *cobra.Command {
+func servicesCmd() *cobra.Command {
 	flags := servicesCmdFlags{}
 	serviceUpFlags := serviceUpFlags{}
 	serviceStopFlags := serviceStopFlags{}
@@ -61,15 +66,7 @@ func servicesCmd(persistentPreRunE ...cobraFunc) *cobra.Command {
 			"the --env or --env-file flag. You may also override in devbox.json by " +
 			"using the `env` field or exporting an environment variable in the " +
 			"init hook.",
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			preruns := append([]cobraFunc{ensureNixInstalled}, persistentPreRunE...)
-			for _, fn := range preruns {
-				if err := fn(cmd, args); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
+		PersistentPreRunE: ensureNixInstalled,
 	}
 
 	attachCommand := &cobra.Command{
@@ -124,6 +121,15 @@ func servicesCmd(persistentPreRunE ...cobraFunc) *cobra.Command {
 		},
 	}
 
+	pcportCommand := &cobra.Command{
+		Use:   "pcport",
+		Short: "Display the port that process-compose is running on",
+		Args:  cobra.ExactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return showProcessComposePort(cmd, flags)
+		},
+	}
+
 	flags.envFlag.register(servicesCommand)
 	flags.config.registerPersistent(servicesCommand)
 	servicesCommand.PersistentFlags().BoolVar(
@@ -141,6 +147,7 @@ func servicesCmd(persistentPreRunE ...cobraFunc) *cobra.Command {
 	servicesCommand.AddCommand(restartCommand)
 	servicesCommand.AddCommand(startCommand)
 	servicesCommand.AddCommand(stopCommand)
+	servicesCommand.AddCommand(pcportCommand)
 	return servicesCommand
 }
 
@@ -190,10 +197,19 @@ func startServices(cmd *cobra.Command, services []string, flags servicesCmdFlags
 
 func stopServices(
 	cmd *cobra.Command,
-	services []string,
+	serviceNames []string,
 	servicesFlags servicesCmdFlags,
 	flags serviceStopFlags,
 ) error {
+	if len(serviceNames) > 0 && flags.allProjects {
+		return errors.New("cannot use both services and --all-projects arguments simultaneously")
+	}
+	// --all-projects stops every running process manager, which is tracked
+	// globally, so it doesn't need a project.
+	if flags.allProjects && !hasProjectConfig(servicesFlags.config.path) {
+		return services.StopAllProcessManagers(cmd.Context(), cmd.ErrOrStderr())
+	}
+
 	env, err := servicesFlags.Env(servicesFlags.config.path)
 	if err != nil {
 		return err
@@ -208,11 +224,9 @@ func stopServices(
 		return errors.WithStack(err)
 	}
 
-	if len(services) > 0 && flags.allProjects {
-		return errors.New("cannot use both services and --all-projects arguments simultaneously")
-	}
 	return box.StopServices(
-		cmd.Context(), servicesFlags.runInCurrentShell, flags.allProjects, services...)
+		cmd.Context(), servicesFlags.runInCurrentShell, flags.allProjects, serviceNames...,
+	)
 }
 
 func restartServices(
@@ -273,4 +287,17 @@ func startProcessManager(
 			ProcessComposePort: flags.pcport,
 		},
 	)
+}
+
+func showProcessComposePort(cmd *cobra.Command, flags servicesCmdFlags) error {
+	box, err := devbox.Open(&devopt.Opts{
+		Dir:         flags.config.path,
+		Environment: flags.config.environment,
+		Stderr:      cmd.ErrOrStderr(),
+	})
+	if err != nil {
+		return errors.WithStack(err)
+	}
+
+	return box.ShowProcessComposePort(cmd.Context(), cmd.OutOrStdout())
 }

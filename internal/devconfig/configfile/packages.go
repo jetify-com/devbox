@@ -11,6 +11,7 @@ import (
 	"github.com/pkg/errors"
 	orderedmap "github.com/wk8/go-ordered-map/v2"
 	"go.jetify.com/devbox/internal/boxcli/usererr"
+	"go.jetify.com/devbox/internal/devpkg/pkgtype"
 	"go.jetify.com/devbox/internal/nix"
 	"go.jetify.com/devbox/internal/searcher"
 	"go.jetify.com/devbox/internal/ux"
@@ -41,7 +42,7 @@ func (pkgs *PackagesMutator) Remove(versionedName string) {
 		return
 	}
 	pkgs.collection = slices.Delete(pkgs.collection, i, i+1)
-	pkgs.ast.removePackage(name)
+	pkgs.ast.removePackage(name, version)
 }
 
 // AddPlatforms adds a platform to the list of platforms for a given package
@@ -207,6 +208,7 @@ func (pkgs *PackagesMutator) SetOutputs(writer io.Writer, versionedName string, 
 	if len(toAdd) > 0 {
 		pkg := &pkgs.collection[i]
 		pkgs.ast.appendOutputs(pkg.Name, "outputs", toAdd)
+		pkg.Outputs = append(pkg.Outputs, toAdd...)
 		ux.Finfof(writer, "Added outputs %s to package %s\n", strings.Join(toAdd, ", "), versionedName)
 	}
 	return nil
@@ -308,6 +310,11 @@ func NewVersionOnlyPackage(name, version string) Package {
 // If the package has a list of excluded platforms, it is enabled on all platforms
 // except those.
 func (p *Package) IsEnabledOnPlatform() bool {
+	// Avoid looking up the Nix system, which can run nix, in the common
+	// case where the package doesn't restrict its platforms.
+	if len(p.Platforms) == 0 && len(p.ExcludedPlatforms) == 0 {
+		return true
+	}
 	platform := nix.System()
 	if len(p.Platforms) > 0 {
 		for _, plt := range p.Platforms {
@@ -361,6 +368,17 @@ func (p *Package) UnmarshalJSON(data []byte) error {
 
 // parseVersionedName parses the name and version from package@version representation
 func parseVersionedName(versionedName string) (name, version string) {
+	// Flake references are not versioned Devbox packages, and they may
+	// legitimately contain an "@" in their URL (for example
+	// "git+ssh://git@gitlab.com/org/repo.git?dir=foo"). Splitting such a
+	// reference on "@" produces a name that is not unique across flakes that
+	// differ only by their query parameters (such as "dir"), which causes
+	// distinct inputs to be incorrectly deduplicated. Treat the whole
+	// reference as the name in that case. See issue #2704.
+	if pkgtype.IsFlake(versionedName) {
+		return versionedName, "" /*version*/
+	}
+
 	var found bool
 	name, version, found = searcher.ParseVersionedPackage(versionedName)
 	if !found {
