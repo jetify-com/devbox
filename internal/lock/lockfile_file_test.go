@@ -89,6 +89,48 @@ func TestGetFileInvalidLockfile(t *testing.T) {
 	}
 }
 
+func TestGetFileNullValues(t *testing.T) {
+	const resolved = "github:NixOS/nixpkgs/1111111111111111111111111111111111111111#hello"
+	tests := []struct {
+		name    string
+		content string
+		wantPkg string
+	}{
+		{"null packages", `{"lockfile_version": "1", "packages": null}`, ""},
+		{"null package entry", `{"lockfile_version": "1", "packages": {"hello@1": null}}`, ""},
+		{"null systems", `{"lockfile_version": "1", "packages": {"hello@1": {"resolved": "` + resolved + `", "systems": null}}}`, "hello@1"},
+		{"null system entry", `{"lockfile_version": "1", "packages": {"hello@1": {"resolved": "` + resolved + `", "systems": {"x86_64-linux": null}}}}`, "hello@1"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			project := &lockTestProject{dir: t.TempDir()}
+			writeLockfile(t, project.dir, test.content)
+			lockfile, err := GetFile(project)
+			if err != nil {
+				t.Fatalf("GetFile() = %v", err)
+			}
+			if lockfile.Packages == nil {
+				t.Fatal("Packages is nil, want an empty map")
+			}
+			if test.wantPkg == "" {
+				if len(lockfile.Packages) != 0 {
+					t.Errorf("Packages = %v, want none", lockfile.Packages)
+				}
+			} else if lockfile.Get(test.wantPkg) == nil {
+				t.Errorf("Get(%q) = nil, want the entry kept", test.wantPkg)
+			}
+			// These used to panic on the nil map or nil entry.
+			lockfile.Packages["new@1"] = &Package{Resolved: resolved}
+			if lockfile.HasAllowInsecurePackages() {
+				t.Error("HasAllowInsecurePackages() = true, want false")
+			}
+			if err := lockfile.Save(); err != nil {
+				t.Fatalf("Save() = %v", err)
+			}
+		})
+	}
+}
+
 func TestSaveDoesNotRewriteUnchangedLockfile(t *testing.T) {
 	project := &lockTestProject{dir: t.TempDir()}
 	// Deliberately not formatted the way devbox writes lockfiles, so that a
