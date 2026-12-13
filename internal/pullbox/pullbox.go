@@ -60,6 +60,7 @@ func (p *pullbox) Pull(ctx context.Context) error {
 		if tmpDir, err = git.CloneToTmp(p.URL); err != nil {
 			return err
 		}
+		defer os.RemoveAll(tmpDir)
 		// Remove the .git directory, we don't want to keep state
 		if err := os.RemoveAll(filepath.Join(tmpDir, ".git")); err != nil {
 			return errors.WithStack(err)
@@ -82,6 +83,7 @@ func (p *pullbox) Pull(ctx context.Context) error {
 		if tmpDir, err = tar.Extract(data); err != nil {
 			return err
 		}
+		defer os.RemoveAll(tmpDir)
 
 		return p.copyToProfile(tmpDir)
 	}

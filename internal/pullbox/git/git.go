@@ -4,6 +4,7 @@
 package git
 
 import (
+	"os"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -19,6 +20,7 @@ func CloneToTmp(repo string) (string, error) {
 	}
 
 	if err := clone(repo, tmpDir); err != nil {
+		_ = os.RemoveAll(tmpDir)
 		return "", err
 	}
 	return tmpDir, nil
