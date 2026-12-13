@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -198,11 +199,41 @@ func (p *Package) isEligibleForBinaryCache() (bool, error) {
 }
 
 // sysInfoIfExists returns the system info for the user's system. If the sysInfo
-// is missing, then nil is returned
+// is missing, or lacks one of the selected outputs, then nil is returned
 // NOTE: this is called from multiple go-routines and needs to be concurrency safe.
 // nix.Version and nix.System are computed once, and lock.File.Resolve is safe to
 // call concurrently.
 func (p *Package) sysInfoIfExists() (*lock.SystemInfo, error) {
+	sysInfo, err := p.lockedSysInfo()
+	if err != nil || p.lacksSelectedOutput(sysInfo) {
+		return nil, err
+	}
+	return sysInfo, nil
+}
+
+// LockfileLacksSelectedOutput reports whether the lockfile has info for the
+// user's system, but not for every output selected for the package. A legacy
+// store_path entry, for example, only describes "out".
+func (p *Package) LockfileLacksSelectedOutput() (bool, error) {
+	sysInfo, err := p.lockedSysInfo()
+	if err != nil {
+		return false, err
+	}
+	return p.lacksSelectedOutput(sysInfo), nil
+}
+
+func (p *Package) lacksSelectedOutput(sysInfo *lock.SystemInfo) bool {
+	if sysInfo == nil {
+		return false
+	}
+	return slices.ContainsFunc(p.outputs.selectedNames, func(name string) bool {
+		_, err := sysInfo.Output(name)
+		return err != nil
+	})
+}
+
+// lockedSysInfo returns the lockfile's system info for the user's system, as is.
+func (p *Package) lockedSysInfo() (*lock.SystemInfo, error) {
 	if !p.isVersioned() {
 		return nil, nil
 	}
