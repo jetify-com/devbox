@@ -3,13 +3,52 @@ package nix
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestCmdError(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+
+	cmd := &Cmd{Args: Args{"nix", "build"}}
+	missing := fmt.Errorf("lookup: %w", &exec.Error{Name: "nix", Err: exec.ErrNotFound})
+	generic := errors.New("launch failed")
+	tests := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"missing executable", t.Context(), missing, "nix: nix not found in $PATH: nix build: " + missing.Error()},
+		{"canceled", canceled, context.Canceled, "nix: command canceled: nix build"},
+		{"timed out", expired, context.DeadlineExceeded, "nix: command timed out: nix build"},
+		{"generic", t.Context(), generic, "nix: command error: nix build: launch failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := cmd.error(tt.ctx, tt.err)
+			if got == nil || got.Error() != tt.want {
+				t.Errorf("cmd.error() = %v, want %q", got, tt.want)
+			}
+			if !errors.Is(got, tt.err) {
+				t.Errorf("cmd.error() = %v, want it to wrap %v", got, tt.err)
+			}
+		})
+	}
+	if got := cmd.error(t.Context(), nil); got != nil {
+		t.Errorf("cmd.error() = %v, want nil", got)
+	}
+}
 
 // fakeNix writes a script that pretends to be Nix. Each invocation prints
 // the next entry in stderrs to stderr and exits with an error, until it runs

@@ -336,11 +336,9 @@ func (c *Cmd) error(ctx context.Context, err error) error {
 	}
 
 	cmdErr := &cmdError{err: err}
-	if errors.Is(err, exec.ErrNotFound) {
-		cmdErr.msg = fmt.Sprintf("nix: %s not found in $PATH", c.Args[0])
-	}
-
 	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		cmdErr.msg = fmt.Sprintf("nix: %s not found in $PATH", c.Args[0])
 	case errors.Is(ctx.Err(), context.Canceled):
 		cmdErr.msg = "nix: command canceled"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
