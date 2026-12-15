@@ -85,9 +85,34 @@ codebase generally follows common Go idioms and patterns:
   [Effective Go](https://go.dev/doc/effective_go) and the
   [Google Go Style Guide](https://google.github.io/styleguide/go) are good
   resources.
-- There's no strict commit message format, but a good practice is to start the
-  subject with the name of the Go packages you add/modified. For example,
-  `boxcli: update help for add command`.
+
+### PR Titles and Commit Messages
+
+PRs are squash-merged, so the PR title becomes the commit subject on `main`.
+Please write PR titles in the
+[Conventional Commits](https://www.conventionalcommits.org/) format:
+
+    <type>(<optional scope>): <description>
+
+For example, `feat(boxcli): add devbox skill command` or
+`fix(shellgen): handle an empty store path`. The scope is optional; when you
+use one, the name of the Go package you changed is a good choice.
+
+This matters for releases. The weekly release picks the next version from the
+commit subjects since the last release (see `scripts/release.ts`):
+
+| Type                                                                | Example                                | Release bump            |
+| ------------------------------------------------------------------- | -------------------------------------- | ----------------------- |
+| `feat`                                                              | `feat(add): support --outputs`         | minor (0.23.1 → 0.24.0) |
+| Any type with `!`, or `BREAKING CHANGE` in the body                 | `fix(config)!: drop the old format`    | minor (0.23.1 → 0.24.0) |
+| `fix`, `perf`, `refactor`, `chore`, `ci`, `build`, `test`, `docs`   | `fix(nix): don't panic on empty path`  | patch (0.23.1 → 0.23.2) |
+
+A new command, flag or user-facing behavior is a `feat`, even if the change is
+small. Titles that aren't in this format (for example
+`Add devbox skill command`) count as patch-level changes, so a release full of
+new features can go out as a patch release. Use lowercase types: `Feat:` and
+`feature:` aren't recognized. `docs:` commits, and changes that only touch
+docs, examples or Markdown files, don't trigger a release on their own.
 
 ## Community Contribution License
 

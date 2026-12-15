@@ -1,3 +1,5 @@
+<!-- PR title: use Conventional Commits, e.g. `feat(boxcli): add skill command` or `fix(nix): handle empty store path`. `feat` and breaking changes (`!`) make a minor release. See CONTRIBUTING.md. -->
+
 ## Summary
 
 ## How was it tested?
