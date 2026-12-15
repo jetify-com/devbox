@@ -189,6 +189,12 @@ the full list of commands.
 Devbox is an opensource project, so contributions are always welcome. Please read
 [our contributing guide](CONTRIBUTING.md) before submitting pull requests.
 
+PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/)
+(for example `feat(boxcli): add skill command` or `fix(nix): handle empty store path`).
+PRs are squash-merged, and the release version is picked from these titles: a
+`feat` or a breaking change (`!`) makes a minor release, anything else a patch.
+See [PR titles and commit messages](CONTRIBUTING.md#pr-titles-and-commit-messages).
+
 [Devbox development readme](devbox.md)
 
 [Package Search API](SEARCH_API.md)
