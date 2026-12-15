@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,53 @@ func TestCmdError(t *testing.T) {
 	}
 	if got := cmd.error(t.Context(), nil); got != nil {
 		t.Errorf("cmd.error() = %v, want nil", got)
+	}
+}
+
+func TestNixCommandReportsMissingExecutable(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var logs bytes.Buffer
+	n := &Nix{
+		Path:   "nix",
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	cmd := n.Command("build")
+	tests := []struct {
+		name string
+		run  func() error
+	}{
+		{"Run", func() error { return cmd.Run(t.Context()) }},
+		{"Output", func() error { _, err := cmd.Output(t.Context()); return err }},
+		{"CombinedOutput", func() error { _, err := cmd.CombinedOutput(t.Context()); return err }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logs.Reset()
+			err := test.run()
+			const want = "nix: nix not found in $PATH: nix build"
+			if err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("error = %v, want prefix %q", err, want)
+			}
+			var execErr *exec.Error
+			if !errors.Is(err, exec.ErrNotFound) || !errors.As(err, &execErr) || execErr.Name != "nix" {
+				t.Errorf("error = %v, want wrapped lookup error for nix", err)
+			}
+			if !strings.Contains(logs.String(), "nix command starting") || !strings.Contains(logs.String(), "nix command exited") {
+				t.Errorf("missing debug logs in %q", logs.String())
+			}
+		})
+	}
+}
+
+func TestNixCommandCanRunAgainAfterExecutionError(t *testing.T) {
+	path, _ := fakeNix(t, "failed on first run")
+	cmd := (&Nix{Path: path}).Command("build")
+	if err := cmd.Run(t.Context()); err == nil {
+		t.Fatal("first Run() succeeded, want execution error")
+	}
+	out, err := cmd.Output(t.Context())
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("second run = %q, %v, want successful output", out, err)
 	}
 }
 
