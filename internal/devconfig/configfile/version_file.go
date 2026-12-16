@@ -9,10 +9,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.jetify.com/devbox/internal/boxcli/usererr"
 )
+
+const toolVersionsFileName = ".tool-versions"
+
+var toolVersionsAliases = map[string][]string{
+	"go":      {"golang"},
+	"nodejs":  {"node"},
+	"python3": {"python"},
+}
 
 const maxVersionFileSize = 4096
 
@@ -32,7 +41,7 @@ func (c *ConfigFile) ResolveVersionFiles() error {
 		if !isVersionFileRef(pkg.Version) {
 			continue
 		}
-		version, err := readVersionFile(dir, pkg.Version)
+		version, err := readVersionFile(dir, pkg.Version, pkg.Name)
 		if err != nil {
 			// Use %v, not wrapping: a missing version file must not look like a
 			// missing config file (os.ErrNotExist) to the config search.
@@ -49,7 +58,7 @@ func isVersionFileRef(version string) bool {
 		strings.ContainsRune(version, filepath.Separator)
 }
 
-func readVersionFile(dir, path string) (string, error) {
+func readVersionFile(dir, path, pkgName string) (string, error) {
 	path, err := expandVersionFilePath(dir, path)
 	if err != nil {
 		return "", err
@@ -58,7 +67,15 @@ func readVersionFile(dir, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	line := firstContentLine(data)
+	var line string
+	if filepath.Base(path) == toolVersionsFileName {
+		line, err = toolVersion(data, pkgName)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", path, err)
+		}
+	} else {
+		line = firstContentLine(data)
+	}
 	version := strings.TrimPrefix(line, "v")
 	if !versionPattern.MatchString(version) {
 		return "", fmt.Errorf("%s does not contain a version, found %q", path, line)
@@ -125,4 +142,17 @@ func contentLines(data []byte) []string {
 		}
 	}
 	return lines
+}
+
+func toolVersion(data []byte, pkgName string) (string, error) {
+	names := append([]string{pkgName}, toolVersionsAliases[pkgName]...)
+	for _, line := range contentLines(data) {
+		line, _, _ = strings.Cut(line, "#")
+		fields := strings.Fields(line)
+		// The first version is used; asdf treats the rest as fallbacks.
+		if len(fields) >= 2 && slices.Contains(names, fields[0]) {
+			return fields[1], nil
+		}
+	}
+	return "", fmt.Errorf("no version listed for %s", strings.Join(names, " or "))
 }

@@ -262,3 +262,55 @@ func TestIsVersionFileRef(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveToolVersions(t *testing.T) {
+	toolVersions := `# asdf and mise versions
+golang 1.24.0
+nodejs 22.11.0 20.18.0 # fallback version
+python 3.12.7
+ruby system
+terraform    1.9.8
+`
+	crlfToolVersions := "\ufeffgolang 1.24.0\r\nnodejs 22.11.0\r\n"
+	testCases := []struct {
+		name    string
+		content string
+		pkg     string
+		want    string
+		wantErr string
+	}{
+		{name: "same-name", pkg: "terraform", want: "1.9.8"},
+		{name: "go-alias", pkg: "go", want: "1.24.0"},
+		{name: "first-of-several-versions", pkg: "nodejs", want: "22.11.0"},
+		{name: "python3-alias", pkg: "python3", want: "3.12.7"},
+		{name: "not-a-version", pkg: "ruby", wantErr: `found "system"`},
+		{name: "not-listed", pkg: "rustc", wantErr: "no version listed for rustc"},
+		{name: "crlf-and-bom", content: crlfToolVersions, pkg: "go", want: "1.24.0"},
+		{name: "crlf-last-line", content: crlfToolVersions, pkg: "nodejs", want: "22.11.0"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			dir := t.TempDir()
+			content := toolVersions
+			if testCase.content != "" {
+				content = testCase.content
+			}
+			writeFile(t, filepath.Join(dir, ".tool-versions"), content)
+
+			cfg, err := loadInDir(t, dir,
+				fmt.Sprintf(`{"packages":{%q:".tool-versions"}}`, testCase.pkg))
+			if testCase.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, testCase.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ResolveVersionFiles error: %v", err)
+			}
+			if got := cfg.TopLevelPackages()[0].Version; got != testCase.want {
+				t.Errorf("version = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
