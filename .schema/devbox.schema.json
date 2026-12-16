@@ -64,7 +64,7 @@
                                     "properties": {
                                         "version": {
                                             "type": "string",
-                                            "description": "Version of the package"
+                                            "description": "Version of the package, or a path to a file containing it, such as \".go-version\", relative to devbox.json."
                                         },
                                         "platforms": {
                                             "type": "array",
@@ -102,7 +102,7 @@
                                 },
                                 {
                                     "type": "string",
-                                    "description": "Version of the package to install."
+                                    "description": "Version of the package to install, or a path to a file containing it, such as \".go-version\", relative to devbox.json."
                                 }
                             ]
                         }
