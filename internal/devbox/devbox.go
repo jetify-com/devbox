@@ -1172,6 +1172,17 @@ var ignoreDevEnvVar = map[string]bool{
 	"SHELL":              true,
 	"SHELLOPTS":          true,
 
+	// CONFIG_SHELL is set by the nixpkgs stdenv to its own bash
+	// (`export CONFIG_SHELL="$SHELL"` in stdenv/generic/setup.sh). That
+	// store path is not a GC root of the Devbox profile, so after
+	// nix-collect-garbage a cached print-dev-env still points at a
+	// missing binary. Autoconf configure scripts (including node-gyp)
+	// exec $CONFIG_SHELL whenever it is set, so the build fails until
+	// the cache is refreshed. Ignore it like SHELL; a value already in
+	// the environment, or set in devbox.json env, is left alone.
+	// See https://github.com/jetify-com/devbox/issues/3161.
+	"CONFIG_SHELL": true,
+
 	// SOURCE_DATE_EPOCH is set by the nixpkgs stdenv to a fixed timestamp
 	// (315532800 = 1980-01-01) for reproducible builds. Leaking it into the
 	// interactive shell makes timestamp-respecting tools (docker build, tar,
