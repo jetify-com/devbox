@@ -184,8 +184,8 @@ func TestComputeEnvPreservesPassthroughEnvVars(t *testing.T) {
 func TestComputeEnvIgnoresNixConfigShell(t *testing.T) {
 	const nixBash = "/nix/store/azk9ni0ks4gbvy7msvaz7j7h32zllpja-bash-5.3p9/bin/bash"
 
-	d := devboxForTesting(t)
-	d.nix = &testNixVars{vars: map[string]string{
+	box := devboxForTesting(t)
+	box.nix = &testNixVars{vars: map[string]string{
 		"PATH":         "/tmp/my/path",
 		"CONFIG_SHELL": nixBash,
 		"HELLO":        "from-nix",
@@ -195,7 +195,7 @@ func TestComputeEnvIgnoresNixConfigShell(t *testing.T) {
 		t.Setenv("CONFIG_SHELL", "")
 		require.NoError(t, os.Unsetenv("CONFIG_SHELL"))
 
-		env, err := d.computeEnv(t.Context(), false /*use cache*/, devopt.EnvOptions{})
+		env, err := box.computeEnv(t.Context(), false /*use cache*/, devopt.EnvOptions{})
 		require.NoError(t, err, "computeEnv should not fail")
 		_, ok := env["CONFIG_SHELL"]
 		assert.False(t, ok, "CONFIG_SHELL from print-dev-env should be ignored, got %q", env["CONFIG_SHELL"])
@@ -206,7 +206,7 @@ func TestComputeEnvIgnoresNixConfigShell(t *testing.T) {
 		const userShell = "/usr/bin/bash"
 		t.Setenv("CONFIG_SHELL", userShell)
 
-		env, err := d.computeEnv(t.Context(), false /*use cache*/, devopt.EnvOptions{})
+		env, err := box.computeEnv(t.Context(), false /*use cache*/, devopt.EnvOptions{})
 		require.NoError(t, err, "computeEnv should not fail")
 		assert.Equal(t, userShell, env["CONFIG_SHELL"])
 	})
