@@ -217,12 +217,16 @@ func (k *keyedSlice) getOrAppend(key string) *flakeInput {
 }
 
 // needsSymlinkJoin is used to filter packages with multiple outputs.
-// Multiple outputs -> SymlinkJoin.
-// Single or no output -> directly use in buildInputs
+// Multiple outputs, or a selected output the lockfile doesn't have ->
+// SymlinkJoin, which refers to each output by name.
+// Otherwise -> directly use in buildInputs
 func needsSymlinkJoin(pkg *devpkg.Package) (bool, error) {
 	outputNames, err := pkg.GetOutputNames()
 	if err != nil {
 		return false, err
 	}
-	return len(outputNames) > 1, nil
+	if len(outputNames) > 1 {
+		return true, nil
+	}
+	return pkg.LockfileLacksSelectedOutput()
 }
