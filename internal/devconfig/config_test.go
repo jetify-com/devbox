@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -856,5 +859,48 @@ func TestEnvDefaultsWithBracesInPluginValue(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("env mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestLoadConfigFromURL(t *testing.T) {
+	const validConfig = `{"packages": ["go@latest"]}`
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+	}{
+		{name: "OK", status: http.StatusOK, body: validConfig},
+		{name: "NotFoundJSONBody", status: http.StatusNotFound, body: `{"message":"Not Found"}`, wantErr: true},
+		{name: "NotFoundValidConfigBody", status: http.StatusNotFound, body: validConfig, wantErr: true},
+		{name: "ServerError", status: http.StatusInternalServerError, body: `{}`, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				fmt.Fprint(w, test.body)
+			}))
+			t.Cleanup(srv.Close)
+
+			cfg, err := LoadConfigFromURL(t.Context(), srv.URL+"/devbox.json")
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("got config with packages %v, want an error for HTTP %d", cfg.Root.TopLevelPackages(), test.status)
+				}
+				if want := http.StatusText(test.status); !strings.Contains(err.Error(), want) {
+					t.Errorf("got error %q, want it to mention %q", err, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("got error: %v", err)
+			}
+			pkgs := cfg.Root.TopLevelPackages()
+			if len(pkgs) != 1 || pkgs[0].VersionedName() != "go@latest" {
+				t.Errorf("got packages %v, want [go@latest]", pkgs)
+			}
+		})
 	}
 }
