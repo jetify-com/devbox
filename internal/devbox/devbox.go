@@ -505,7 +505,7 @@ func packageInfo(
 	packageVersion, err := searcher.Client().Resolve(name, version)
 	if err != nil {
 		if !errors.Is(err, searcher.ErrNotFound) {
-			return "", usererr.WithUserMessage(err, "Package %q not found\n", pkg)
+			return "", usererr.WithUserMessage(err, "Failed to look up package %q\n", pkg)
 		}
 
 		packageVersion = nil
