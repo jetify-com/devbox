@@ -12,18 +12,18 @@ export function activate(context: ExtensionContext) {
 	// Creating file watchers to watch for events on devbox.json
 	const fswatcher = workspace.createFileSystemWatcher("**/devbox.json", false, false, false);
 
-	fswatcher.onDidDelete(e => {
+	fswatcher.onDidDelete(() => {
 		commands.executeCommand('setContext', 'devbox.configFileExists', false);
 		context.workspaceState.update("configFileExists", false);
 	});
-	fswatcher.onDidCreate(e => {
+	fswatcher.onDidCreate(() => {
 		commands.executeCommand('setContext', 'devbox.configFileExists', true);
 		context.workspaceState.update("configFileExists", true);
 	});
-	fswatcher.onDidChange(e => initialCheckDevboxJSON(context));
+	fswatcher.onDidChange(() => initialCheckDevboxJSON(context));
 
 	// Check for devbox.json when a new folder is opened
-	workspace.onDidChangeWorkspaceFolders(async (e) => initialCheckDevboxJSON(context));
+	workspace.onDidChangeWorkspaceFolders(async () => initialCheckDevboxJSON(context));
 
 	// run devbox shell when terminal is opened
 	window.onDidOpenTerminal(async (e) => {

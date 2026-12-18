@@ -1,0 +1,11 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["out", "dist", "**/*.d.ts"],
+  "jsPlugins": ["@stylistic/eslint-plugin"],
+  "rules": {
+    "curly": "warn",
+    "eqeqeq": "warn",
+    "no-throw-literal": "warn",
+    "@stylistic/semi": "warn"
+  }
+}
