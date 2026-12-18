@@ -36,7 +36,7 @@ func SyncLockfiles(pkgs []string) error {
 
 		changed := false
 		for key, latestPkg := range latestPackages {
-			if pkg, exists := lockFile.Packages[key]; exists {
+			if pkg, exists := lockFile.Packages[key]; exists && pkg != nil {
 				name, _, found := searcher.ParseVersionedPackage(key)
 				if len(pkgMap) > 0 && !pkgMap[key] && (!found || !pkgMap[name]) {
 					continue
@@ -74,6 +74,9 @@ func latestPackages(lockfilePaths []string) (map[string]*lock.Package, error) {
 			return nil, err
 		}
 		for key, pkg := range lockFile.Packages {
+			if pkg == nil {
+				continue // a null entry in devbox.lock
+			}
 			if latestPkg, exists := latestPackages[key]; exists {
 				// Ignore error, which makes currentTime.After always false.
 				currentTime, _ := time.Parse(time.RFC3339, pkg.LastModified)
