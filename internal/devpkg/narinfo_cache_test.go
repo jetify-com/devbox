@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"go.jetify.com/devbox/internal/envir"
 	"go.jetify.com/devbox/internal/lock"
 	"go.jetify.com/devbox/internal/nix"
 	"go.jetify.com/pkg/filecache"
@@ -313,4 +314,24 @@ func TestEligibleForBinaryCacheResolvesConcurrently(t *testing.T) {
 	if !slices.Equal(gotRaws, want) {
 		t.Errorf("got eligible packages %v, want %v", gotRaws, want)
 	}
+}
+
+func TestBinaryCache(t *testing.T) {
+	t.Run("defaults to the public cache", func(t *testing.T) {
+		// t.Setenv guarantees the env var is restored after the test; set it
+		// empty to ensure we exercise the default path regardless of the
+		// caller's environment.
+		t.Setenv(envir.DevboxNixBinaryCache, "")
+		if got, want := BinaryCache(), defaultBinaryCache; got != want {
+			t.Errorf("BinaryCache() = %q, want default %q", got, want)
+		}
+	})
+
+	t.Run("is overridable via DEVBOX_NIX_BINARY_CACHE", func(t *testing.T) {
+		const mirror = "https://nix-cache.example.com/mirror"
+		t.Setenv(envir.DevboxNixBinaryCache, mirror)
+		if got := BinaryCache(); got != mirror {
+			t.Errorf("BinaryCache() = %q, want override %q", got, mirror)
+		}
+	})
 }
