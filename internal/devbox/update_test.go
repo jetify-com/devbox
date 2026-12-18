@@ -494,3 +494,25 @@ func TestRemoveFromConfigKeepsLockEntry(t *testing.T) {
 	devbox.forgetLockEntry("hello@latest")
 	require.NotContains(t, devbox.lockfile.Packages, "hello@latest")
 }
+
+func TestWithoutNixpkgs(t *testing.T) {
+	tests := []struct {
+		name        string
+		pkgs        []string
+		wantRest    []string
+		wantOnlyNix bool
+	}{
+		{"no packages means update all", nil, nil, false},
+		{"only nixpkgs", []string{"nixpkgs"}, nil, true},
+		{"duplicate nixpkgs", []string{"nixpkgs", "nixpkgs"}, nil, true},
+		{"nixpkgs and other", []string{"nixpkgs", "hello"}, []string{"hello"}, false},
+		{"other only", []string{"hello", "curl"}, []string{"hello", "curl"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rest, onlyNix := withoutNixpkgs(tt.pkgs)
+			require.Equal(t, tt.wantOnlyNix, onlyNix)
+			require.ElementsMatch(t, tt.wantRest, rest)
+		})
+	}
+}
