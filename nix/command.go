@@ -54,9 +54,10 @@ type Cmd struct {
 	// any output.
 	MaxAttempts int
 
-	execCmd *exec.Cmd
-	err     error
-	dur     time.Duration
+	lookupErr error
+	execCmd   *exec.Cmd
+	err       error
+	dur       time.Duration
 }
 
 // Command creates an arbitrary Nix command that uses the Path, ExtraArgs,
@@ -67,7 +68,7 @@ func (n *Nix) Command(args ...any) *Cmd {
 		Logger:      n.logger(),
 		MaxAttempts: n.MaxAttempts,
 	}
-	cmd.Path, cmd.err = n.resolvePath()
+	cmd.Path, cmd.lookupErr = n.resolvePath()
 
 	if n.Path == "" {
 		cmd.Args[0] = "nix" // resolved from $PATH
@@ -101,6 +102,10 @@ func (c *Cmd) Run(ctx context.Context) error {
 // c.MaxAttempts times when Nix fails with a transient network error. combined
 // indicates that runFunc returns stderr interleaved with stdout.
 func (c *Cmd) run(ctx context.Context, combined bool, runFunc func(*exec.Cmd) ([]byte, error)) ([]byte, error) {
+	if c.lookupErr != nil {
+		return nil, c.error(ctx, c.lookupErr)
+	}
+
 	for attempt := 1; ; attempt++ {
 		c.execCmd = nil
 		execCmd := c.initExecCommand(ctx)
@@ -336,11 +341,9 @@ func (c *Cmd) error(ctx context.Context, err error) error {
 	}
 
 	cmdErr := &cmdError{err: err}
-	if errors.Is(err, exec.ErrNotFound) {
-		cmdErr.msg = fmt.Sprintf("nix: %s not found in $PATH", c.Args[0])
-	}
-
 	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		cmdErr.msg = fmt.Sprintf("nix: %s not found in $PATH", c.Args[0])
 	case errors.Is(ctx.Err(), context.Canceled):
 		cmdErr.msg = "nix: command canceled"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
