@@ -38,6 +38,39 @@ func useTempPluginCaches(t *testing.T) {
 	})
 }
 
+func TestUpdateClearsPluginCaches(t *testing.T) {
+	useTempPluginCaches(t)
+
+	require.NoError(t, Update())
+
+	const key = "plugin.json"
+	require.NoError(t, githubCache.Set(key, []byte("github"), time.Hour))
+	require.NoError(t, gitCache.Set(key, []byte("git"), time.Hour))
+
+	require.NoError(t, Update())
+
+	_, err := githubCache.Get(key)
+	require.ErrorIs(t, err, filecache.NotFound, "GitHub cache should be cleared")
+	_, err = gitCache.Get(key)
+	require.ErrorIs(t, err, filecache.NotFound, "Git cache should be cleared")
+}
+
+func TestUpdateClearsGitCacheWhenGitHubCacheFails(t *testing.T) {
+	useTempPluginCaches(t)
+
+	loop := filepath.Join(t.TempDir(), "loop")
+	require.NoError(t, os.Symlink("loop", loop))
+	githubCache = filecache.New("devbox/plugin/github", filecache.WithCacheDir[[]byte](loop))
+
+	const key = "plugin.json"
+	require.NoError(t, gitCache.Set(key, []byte("git"), time.Hour))
+
+	require.Error(t, Update())
+
+	_, err := gitCache.Get(key)
+	require.ErrorIs(t, err, filecache.NotFound)
+}
+
 func TestGetOrFetch(t *testing.T) {
 	useTempPluginCaches(t)
 	cache := gitCache
