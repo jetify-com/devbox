@@ -11,7 +11,8 @@ import (
 func TestRemoveStaysUnderVirtenv(t *testing.T) {
 	projectDir := t.TempDir()
 	virtenv := filepath.Join(projectDir, VirtenvPath)
-	outside := filepath.Join(projectDir, "keep")
+	// ../keep from virtenv is .devbox/keep, so this is the directory a traversal would delete.
+	outside := filepath.Join(virtenv, "..", "keep")
 	require.NoError(t, os.MkdirAll(filepath.Join(virtenv, "nodejs"), 0o755))
 	require.NoError(t, os.MkdirAll(outside, 0o755))
 
