@@ -353,7 +353,9 @@ func (d *Devbox) removeFromConfig(pkgs ...string) error {
 	for _, pkg := range lo.Uniq(pkgs) {
 		found, _ := d.findPackageByName(pkg)
 		if found != nil {
-			removed = append(removed, found.Raw)
+			// Plugin files are created under the canonical name, not the raw
+			// versioned name.
+			removed = append(removed, found.CanonicalName())
 			d.cfg.PackageMutator().Remove(found.Raw)
 		} else {
 			missingPkgs = append(missingPkgs, pkg)
