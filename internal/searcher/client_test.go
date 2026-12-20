@@ -283,3 +283,42 @@ func TestSearchNoResults(t *testing.T) {
 		t.Errorf("Search() packages = %v, want none", got.Packages)
 	}
 }
+
+func TestExecGetHasADefaultTimeout(t *testing.T) {
+	origTimeout := requestTimeout
+	requestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = origTimeout })
+	origBackoff := retryBackoff
+	retryBackoff = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { retryBackoff = origBackoff })
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done(): // The client gave up.
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	// context.Background has no deadline, so execGet must apply requestTimeout.
+	// The goroutine and the select keep a regression a failure instead of a hang.
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := execGet[struct{}](context.Background(), srv.URL)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got error %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			t.Errorf("took %v: the default timeout did not apply", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("execGet did not return: no default timeout")
+	}
+}

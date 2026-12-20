@@ -226,7 +226,18 @@ var retryBackoff = func(attempt int) time.Duration {
 	return time.Duration(attempt) * 250 * time.Millisecond
 }
 
+// requestTimeout bounds one search-service call, retries included, when the
+// caller's context has no deadline. Callers such as lock.Resolve still pass
+// context.TODO(), and http.DefaultClient has no timeout of its own, so a stalled
+// connection would hang add/install forever. A variable so tests can shorten it.
+var requestTimeout = 30 * time.Second
+
 func execGet[T any](ctx context.Context, url string) (*T, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+	}
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
