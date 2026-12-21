@@ -315,6 +315,11 @@ func TestExecGetHasADefaultTimeout(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("got error %v, want context.DeadlineExceeded", err)
 		}
+		// The deadline is the SDK's own: callers must see an outage, not a
+		// timeout that skips their ErrUnavailable handling.
+		if !errors.Is(err, ErrUnavailable) {
+			t.Errorf("got error %v, want ErrUnavailable too", err)
+		}
 		if elapsed := time.Since(start); elapsed >= time.Second {
 			t.Errorf("took %v: the default timeout did not apply", elapsed)
 		}
