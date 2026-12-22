@@ -15,7 +15,6 @@ import (
 	"go.jetify.com/devbox/internal/cmdutil"
 	"go.jetify.com/devbox/internal/devconfig"
 	"go.jetify.com/devbox/internal/devconfig/configfile"
-	"go.jetify.com/devbox/internal/fileutil"
 )
 
 func (p *pullbox) copyToProfile(src string) error {
@@ -41,21 +40,53 @@ func (p *pullbox) copyToProfile(src string) error {
 		srcFiles = []fs.FileInfo{srcFileInfo}
 	}
 
-	if err := fileutil.ClearDir(p.ProjectDir()); err != nil {
-		return err
+	// Copy into a staging directory and only then replace the profile, so that
+	// a failed copy leaves the profile untouched and a src inside the profile is
+	// read before the profile is removed. The staging directory is a sibling of
+	// the profile so that it can be renamed into place.
+	profileDir := filepath.Clean(p.ProjectDir())
+	staging, err := os.MkdirTemp(filepath.Dir(profileDir), ".devbox-pull-*")
+	if err != nil {
+		return errors.WithStack(err)
 	}
+	defer os.RemoveAll(staging) // no-op once staging has been renamed
 
 	for _, srcFile := range srcFiles {
 		srcPath := src
 		if srcFileInfo.IsDir() {
 			srcPath = filepath.Join(src, srcFile.Name())
 		}
-		cmd := cmdutil.CommandTTY("cp", "-rf", srcPath, p.ProjectDir())
+		cmd := cmdutil.CommandTTY("cp", "-rf", srcPath, staging)
 		if err := cmd.Run(); err != nil {
-			return err
+			return errors.WithStack(err)
 		}
 	}
-	return nil
+	return replaceDir(staging, profileDir)
+}
+
+// replaceDir moves staging to dir, replacing dir and keeping its file mode.
+func replaceDir(staging, dir string) error {
+	mode := fs.FileMode(0o755)
+	if info, err := os.Stat(dir); err == nil {
+		mode = info.Mode()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return errors.WithStack(err)
+	}
+	if err := os.Chmod(staging, mode); err != nil {
+		return errors.WithStack(err)
+	}
+
+	// Move the old directory aside instead of removing it first, so that it can
+	// be restored if the swap fails.
+	backup := staging + ".old"
+	if err := os.Rename(dir, backup); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errors.WithStack(err)
+	}
+	if err := os.Rename(staging, dir); err != nil {
+		_ = os.Rename(backup, dir)
+		return errors.WithStack(err)
+	}
+	return errors.WithStack(os.RemoveAll(backup))
 }
 
 func profileIsNotEmpty(path string) (bool, error) {
