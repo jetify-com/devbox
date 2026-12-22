@@ -103,7 +103,8 @@ func writeRawInitHookFile(devbox devboxer, body string) error {
 
 func WriteScriptFile(devbox devboxer, name, body string) error {
 	if featureflag.ScriptExitOnError.Enabled() {
-		// NOTE: Devbox scripts run using `sh` for consistency.
+		// NOTE: Devbox scripts run using bash when available (see
+		// nix.scriptRunnerPath), falling back to POSIX sh; `set -e` works in both.
 		body = fmt.Sprintf("set -e\n\n%s", body)
 	}
 	return writeScriptFileAtomic(ScriptPath(devbox.ProjectDir(), name), body)
