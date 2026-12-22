@@ -175,6 +175,14 @@ func TestHashFromNixPkgsURL(t *testing.T) {
 			expected: "abcdef",
 		},
 		{
+			url:      "github:NixOS/nixpkgs/abcdef?lastModified=1700000000&narHash=sha256-AAAA#hello",
+			expected: "abcdef",
+		},
+		{
+			url:      "github:NixOS/nixpkgs/abcdef?narHash=sha256-AAAA",
+			expected: "abcdef",
+		},
+		{
 			url:      "github:NixOS/nixpkgs/",
 			expected: "",
 		},
