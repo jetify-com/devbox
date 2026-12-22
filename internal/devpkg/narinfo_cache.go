@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.jetify.com/devbox/internal/debug"
+	"go.jetify.com/devbox/internal/envir"
 	"go.jetify.com/devbox/internal/lock"
 	"go.jetify.com/devbox/internal/nix"
 	"go.jetify.com/devbox/internal/xdg"
@@ -16,10 +17,23 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// binaryCache is the store that is checked for this package's binaries. A
-// package whose outputs are found there is installed by its store path instead
-// of being evaluated from nixpkgs.
-const binaryCache = "https://cache.nixos.org"
+// defaultBinaryCache is the public Nix binary cache that Devbox queries by
+// default for prebuilt package outputs.
+const defaultBinaryCache = "https://cache.nixos.org"
+
+// BinaryCache is the store that is checked for a package's binaries. A package
+// whose outputs are found there is installed by its store path instead of
+// being evaluated from nixpkgs.
+//
+// It defaults to the public cache (https://cache.nixos.org) but can be
+// overridden with the DEVBOX_NIX_BINARY_CACHE environment variable. This is
+// useful in network-restricted environments where the public cache is
+// unreachable and an internal mirror/proxy serving the same store paths must
+// be used instead. Nix itself still fetches store paths from its configured
+// substituters, so the mirror should be configured there as well.
+func BinaryCache() string {
+	return envir.GetValueOrDefault(envir.DevboxNixBinaryCache, defaultBinaryCache)
+}
 
 // useDefaultOutputs is a special value for the outputName parameter of
 // fetchNarInfoStatusOnce, which indicates that the default outputs should be
@@ -151,12 +165,13 @@ func (p *Package) fetchNarInfoStatusOnce(
 	for _, output := range outputs {
 		pathParts := nix.NewStorePathParts(output.Path)
 		hash := pathParts.Hash
-		inCache, err := fetchNarInfoStatusFromHTTP(ctx, binaryCache, hash)
+		cache := BinaryCache()
+		inCache, err := fetchNarInfoStatusFromHTTP(ctx, cache, hash)
 		if err != nil {
 			return nil, err
 		}
 		if inCache {
-			outputToCache[output.Name] = binaryCache
+			outputToCache[output.Name] = cache
 		}
 	}
 
