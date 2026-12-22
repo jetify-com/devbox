@@ -858,3 +858,39 @@ func TestEnvDefaultsWithBracesInPluginValue(t *testing.T) {
 		t.Errorf("env mismatch (-want +got):\n%s", diff)
 	}
 }
+
+func TestFindResolvesVersionFile(t *testing.T) {
+	root, child, _ := mkNestedDirs(t)
+	cfgJSON := `{"packages":{"go":".go-version"}}`
+	if err := os.WriteFile(filepath.Join(root, configfile.DefaultName), []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".go-version"), []byte("1.24.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(child)
+
+	cfg, err := Find(child)
+	if err != nil {
+		t.Fatalf("Find(%q) error: %v", child, err)
+	}
+	if got := cfg.Root.TopLevelPackages()[0].Version; got != "1.24.0" {
+		t.Errorf("go version = %q, want %q", got, "1.24.0")
+	}
+}
+
+func TestFindMissingVersionFile(t *testing.T) {
+	root, child, _ := mkNestedDirs(t)
+	cfgJSON := `{"packages":{"go":".go-version"}}`
+	if err := os.WriteFile(filepath.Join(root, configfile.DefaultName), []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Find(child)
+	if err == nil {
+		t.Fatal("Find succeeded, want an error for the missing version file")
+	}
+	if errors.Is(err, ErrNotFound) {
+		t.Errorf("Find error = %v, want a version file error, not ErrNotFound", err)
+	}
+}
