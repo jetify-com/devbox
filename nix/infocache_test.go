@@ -1,6 +1,7 @@
 package nix
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -117,6 +118,48 @@ func TestInfoDiskCache(t *testing.T) {
 	info()
 	if runs() != 4 {
 		t.Errorf("got %d nix runs after a cache hit, want 4", runs())
+	}
+}
+
+func TestInfoDiskCacheExtraConfig(t *testing.T) {
+	confPath := setupInfoCacheTest(t)
+	nixPath, runs := fakeNixVersion(t, confPath, 0)
+
+	info := func(extraConfig string) {
+		t.Helper()
+		// Use a new Nix each time to bypass the in-process cache.
+		if _, err := (&Nix{Path: nixPath, ExtraConfig: extraConfig}).Info(); err != nil {
+			t.Fatal("got Info error:", err)
+		}
+	}
+
+	// ExtraConfig goes to Nix through NIX_CONFIG, so changing it changes
+	// the cache key.
+	info("")
+	info("system = x86_64-darwin")
+	if runs() != 2 {
+		t.Errorf("got %d nix runs after setting ExtraConfig, want 2", runs())
+	}
+	info("system = x86_64-darwin")
+	if runs() != 2 {
+		t.Errorf("got %d nix runs after a cache hit, want 2", runs())
+	}
+
+	// ExtraConfig can hold secrets, which must not end up in the cache key
+	// or the cache file names.
+	info(secretConfig)
+	key := infoCacheKey((&Nix{Path: nixPath, ExtraConfig: secretConfig}).Command("--version", "--debug"))
+	if strings.Contains(key, "ghp_SECRETTOKEN") {
+		t.Errorf("got cache key %q, want it without the access token", key)
+	}
+	err := filepath.WalkDir(os.Getenv("XDG_CACHE_HOME"), func(path string, _ fs.DirEntry, err error) error {
+		if strings.Contains(strings.ToLower(path), "secrettoken") {
+			t.Errorf("cache file name contains the access token: %s", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
