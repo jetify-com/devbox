@@ -23,19 +23,31 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// withoutNixpkgs removes every "nixpkgs" entry from pkgs. onlyNixpkgs reports
+// whether pkgs named packages but all of them were "nixpkgs" (for example
+// `devbox update nixpkgs nixpkgs`), in which case there is nothing left to
+// update. An empty pkgs means "update everything" and is returned unchanged.
+func withoutNixpkgs(pkgs []string) (rest []string, onlyNixpkgs bool) {
+	if len(pkgs) == 0 {
+		return pkgs, false
+	}
+	rest = slices.DeleteFunc(pkgs, func(pkg string) bool {
+		return pkg == "nixpkgs"
+	})
+	return rest, len(rest) == 0
+}
+
 func (d *Devbox) Update(ctx context.Context, opts devopt.UpdateOpts) error {
 	if len(opts.Pkgs) == 0 || slices.Contains(opts.Pkgs, "nixpkgs") {
 		if err := d.lockfile.UpdateStdenv(); err != nil {
 			return err
 		}
+		var onlyNixpkgs bool
+		opts.Pkgs, onlyNixpkgs = withoutNixpkgs(opts.Pkgs)
 		// if nixpkgs is the only package to update, just return here.
-		if len(opts.Pkgs) == 1 {
+		if onlyNixpkgs {
 			return nil
 		}
-		// Otherwise, remove nixpkgs and continue
-		opts.Pkgs = slices.DeleteFunc(opts.Pkgs, func(pkg string) bool {
-			return pkg == "nixpkgs"
-		})
 	}
 
 	inputs, err := d.inputsToUpdate(opts)
