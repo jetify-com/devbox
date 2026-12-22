@@ -9,4 +9,5 @@ extend-exclude=[
   "internal/cachehash/hash_test.go", 
   "internal/devpkg/package_test.go",
   "internal/nix/store_test.go",
+  "testscripts/run/envfrom_sops_age.test.txt",
 ]
