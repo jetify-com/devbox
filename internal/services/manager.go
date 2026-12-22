@@ -5,6 +5,7 @@ package services
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -271,7 +272,10 @@ func StopProcessManager(ctx context.Context, projectDir string, w io.Writer) err
 	}
 
 	defer configFile.Close()
+	return stopProcessManager(configFile, projectDir, w)
+}
 
+func stopProcessManager(configFile *os.File, projectDir string, w io.Writer) error {
 	config := readGlobalProcessComposeJSON(configFile)
 
 	project, ok := config.Instances[projectDir]
@@ -279,15 +283,22 @@ func StopProcessManager(ctx context.Context, projectDir string, w io.Writer) err
 		return fmt.Errorf("process-compose is not running or it's config is missing. To start it, run `devbox services up`")
 	}
 
-	defer func() {
-		delete(config.Instances, projectDir)
-		err = writeGlobalProcessComposeJSON(config, configFile)
-	}()
+	process, signalErr := os.FindProcess(project.Pid)
+	if signalErr == nil {
+		signalErr = process.Signal(os.Interrupt)
+		_ = process.Release()
+	}
+	if signalErr != nil {
+		signalErr = fmt.Errorf("process-compose is not running. To start it, run `devbox services up`: %w", signalErr)
+	}
 
-	pid, _ := os.FindProcess(project.Pid)
-	err = pid.Signal(os.Interrupt)
-	if err != nil {
-		return fmt.Errorf("process-compose is not running. To start it, run `devbox services up`")
+	delete(config.Instances, projectDir)
+	writeErr := writeGlobalProcessComposeJSON(config, configFile)
+	if writeErr != nil {
+		writeErr = fmt.Errorf("failed to write global process-compose config: %w", writeErr)
+	}
+	if err := stderrors.Join(signalErr, writeErr); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(w, "Process-compose stopped successfully.\n")
@@ -308,7 +319,7 @@ func StopAllProcessManagers(ctx context.Context, w io.Writer) error {
 		pid, _ := os.FindProcess(project.Pid)
 		err := pid.Signal(os.Interrupt)
 		if err != nil {
-			fmt.Printf("process-compose is not running. To start it, run `devbox services up`")
+			fmt.Fprintln(w, "process-compose is not running. To start it, run `devbox services up`")
 		}
 	}
 
