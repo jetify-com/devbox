@@ -3,9 +3,17 @@
 
 package debug
 
-import "testing"
+import (
+	"log/slog"
+	"testing"
+)
 
 func TestRecoverSetsExitCode(t *testing.T) {
+	// Recover panics again in debug mode, which DEVBOX_DEBUG=1 enables in CI.
+	oldLevel := level.Level()
+	level.Set(slog.Level(100))
+	t.Cleanup(func() { level.Set(oldLevel) })
+
 	run := func(f func()) (exitCode int) {
 		defer Recover(&exitCode)
 		f()
