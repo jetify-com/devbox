@@ -92,7 +92,7 @@ func (s Commands) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON unmarshals shell commands from a string, an array of strings,
 // or null. When the JSON value is a string, it unmarshals into the first index
-// of s.Cmds.
+// of s.Cmds. Any other JSON type is an error.
 func (s *Commands) UnmarshalJSON(data []byte) error {
 	if len(data) == 0 || string(data) == "null" {
 		s.MarshalAs = CmdArray
@@ -110,7 +110,7 @@ func (s *Commands) UnmarshalJSON(data []byte) error {
 		s.MarshalAs = CmdArray
 		return json.Unmarshal(data, &s.Cmds)
 	default:
-		return nil
+		return fmt.Errorf("shell commands must be a string or an array of strings, got: %s", data)
 	}
 }
 
