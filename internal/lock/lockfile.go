@@ -287,7 +287,16 @@ func IsLegacyPackage(pkg string) bool {
 // It gets rid of older packages that are no longer needed.
 func (f *File) Tidy() {
 	keep := f.devboxProject.AllPackageNamesIncludingRemovedTriggerPackages()
-	keep = append(keep, f.devboxProject.Stdenv().String())
+	stdenv := f.devboxProject.Stdenv()
+	keep = append(keep, stdenv.String())
+	if stdenv.Rev == "" {
+		// The default branch depends on the system. Keep the entries of other
+		// systems so that machines sharing a lockfile don't remove each other's.
+		for _, branch := range nix.DefaultNixpkgsBranches {
+			stdenv.Ref = branch
+			keep = append(keep, stdenv.String())
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	maps.DeleteFunc(f.Packages, func(key string, pkg *Package) bool {

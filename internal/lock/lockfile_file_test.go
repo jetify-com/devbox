@@ -4,7 +4,9 @@
 package lock
 
 import (
+	"cmp"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +25,7 @@ const testStdenv = "github:NixOS/nixpkgs/000000000000000000000000000000000000000
 type lockTestProject struct {
 	dir      string
 	packages []string
+	stdenv   string // defaults to testStdenv
 }
 
 func (p *lockTestProject) ConfigHash() (string, error)    { return "config", nil }
@@ -30,7 +33,7 @@ func (p *lockTestProject) NixConfigHash() (string, error) { return "nix", nil }
 func (p *lockTestProject) ProjectDir() string             { return p.dir }
 
 func (p *lockTestProject) Stdenv() flake.Ref {
-	ref, err := flake.ParseRef(testStdenv)
+	ref, err := flake.ParseRef(cmp.Or(p.stdenv, testStdenv))
 	if err != nil {
 		panic(err)
 	}
@@ -250,6 +253,40 @@ func TestTidyKeepsConfigPackagesAndStdenv(t *testing.T) {
 	want := []string{"github:NixOS/nixpkgs/0000000000000000000000000000000000000000", "go@1.20", "hello@latest"}
 	if !slices.Equal(got, want) {
 		t.Errorf("packages after Tidy() = %v, want %v", got, want)
+	}
+}
+
+func TestTidyDefaultNixpkgsBranches(t *testing.T) {
+	const (
+		unstable = "github:NixOS/nixpkgs/nixpkgs-unstable"
+		intelMac = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin"
+	)
+	tests := []struct {
+		name   string
+		stdenv string
+		want   []string
+	}{
+		{"unstable", unstable, []string{intelMac, unstable}},
+		{"intel mac", intelMac, []string{intelMac, unstable}},
+		{"nixpkgs.commit", testStdenv, []string{testStdenv}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lockfile, err := GetFile(&lockTestProject{dir: t.TempDir(), stdenv: test.stdenv})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{unstable, intelMac, testStdenv} {
+				lockfile.Packages[name] = &Package{Resolved: testStdenv}
+			}
+
+			lockfile.Tidy()
+
+			got := slices.Sorted(maps.Keys(lockfile.Packages))
+			if !slices.Equal(got, test.want) {
+				t.Errorf("packages after Tidy() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 
