@@ -99,6 +99,17 @@ func TestCommandsUnmarshalString(t *testing.T) {
 	}
 }
 
+func TestCommandsUnmarshalInvalidType(t *testing.T) {
+	for _, jsonIn := range []string{`123`, `true`, `{}`, `{"cmd": "echo hi"}`, `[123]`} {
+		t.Run(jsonIn, func(t *testing.T) {
+			var got Commands
+			if err := json.Unmarshal([]byte(jsonIn), &got); err == nil {
+				t.Errorf("got nil error, commands = %#v", got)
+			}
+		})
+	}
+}
+
 func TestCommandsString(t *testing.T) {
 	tests := []struct {
 		jsonIn string
