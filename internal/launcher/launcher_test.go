@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,11 +37,15 @@ type fakeReleases struct {
 	latest   string
 	versions map[string][]byte // archive by version
 	badSum   bool
+
+	mu       sync.Mutex // guards requests
 	requests []string
 }
 
 func (f *fakeReleases) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
 	f.requests = append(f.requests, r.URL.Path)
+	f.mu.Unlock()
 	var version, file string
 	if r.URL.Path == "/latest/download/checksums.txt" {
 		version, file = f.latest, "checksums.txt"
@@ -272,6 +277,55 @@ func TestRejectsArchiveWithWrongChecksum(t *testing.T) {
 	}
 	if len(env.execs) != 0 {
 		t.Errorf("got execs %v, want none", env.execs)
+	}
+}
+
+// TestConcurrentInstalls starts several launchers at once on a machine that
+// doesn't have the version yet. Each one must be able to run the binary as soon
+// as its own install returns, whatever the others are doing.
+func TestConcurrentInstalls(t *testing.T) {
+	const launchers, rounds = 8, 25
+	for _, leftover := range []bool{false, true} {
+		t.Run(fmt.Sprintf("leftover=%t", leftover), func(t *testing.T) {
+			setup(t)
+			bin := BinaryPath(latestVersion)
+			for range rounds {
+				if err := os.RemoveAll(filepath.Dir(bin)); err != nil {
+					t.Fatal(err)
+				}
+				if leftover {
+					// A broken install that has to be replaced.
+					if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(bin, []byte("dev"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				start := make(chan struct{})
+				errs := make(chan error, launchers)
+				for range launchers {
+					go func() {
+						<-start
+						installed, err := Install(t.Context(), latestVersion, io.Discard)
+						if err == nil && !isExecutable(installed) {
+							err = fmt.Errorf("%s is gone right after its install", installed)
+						}
+						errs <- err
+					}()
+				}
+				close(start)
+				for range launchers {
+					if err := <-errs; err != nil {
+						t.Errorf("concurrent install: %v", err)
+					}
+				}
+				if got, want := readFile(t, bin), "devbox "+latestVersion; got != want {
+					t.Fatalf("got binary %q, want %q", got, want)
+				}
+			}
+		})
 	}
 }
 
