@@ -195,6 +195,86 @@ func TestWriteDevboxShellrcAliases(t *testing.T) {
 	}
 }
 
+// Runs the generated shellrc in a project whose path has characters that are
+// special in quotes.
+func TestWriteDevboxShellrcSpecialCharsInPaths(t *testing.T) {
+	for _, shell := range []name{shBash, shZsh, shKsh, shFish} {
+		t.Run(string(shell), func(t *testing.T) {
+			shellPath, err := exec.LookPath(string(shell))
+			if err != nil {
+				t.Skip(err)
+			}
+			t.Setenv("SHELL", shellPath)
+			t.Setenv("FISH_VERSION", "")
+			t.Setenv("DEVBOX_NO_PROMPT", "1")
+			t.Setenv("devbox_no_prompt", "1")
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+			dir := filepath.Join(t.TempDir(), "it's $HOME `x` \"q\" \\\\ é")
+			writeFile := func(path, content string, perm os.FileMode) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), perm); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(filepath.Join(dir, "userrc"), "echo userrc\n", 0o644)
+			writeFile(shellgen.ScriptPath(dir, shellgen.HooksFilename), "printf 'hook:%s\\n' \"$PWD\"\n", 0o644)
+
+			// The refresh command evals what devbox prints. Print
+			// nothing, and record the directory it was given.
+			bin := t.TempDir()
+			writeFile(filepath.Join(bin, "devbox"), "#!/bin/sh\nprintf %s \"$4\" >\"$REFRESH_DIR_FILE\"\n", 0o755)
+			t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+			refreshDirFile := filepath.Join(t.TempDir(), "dir")
+			t.Setenv("REFRESH_DIR_FILE", refreshDirFile)
+
+			devboxShell := &DevboxShell{
+				devbox:      &Devbox{projectDir: dir},
+				projectDir:  dir,
+				name:        shell,
+				historyFile: filepath.Join(dir, "history"),
+			}
+			want := "hook:" + dir + "\n"
+			script := "source $argv[1]; eval $" + devboxShell.devbox.refreshAliasEnvVar()
+			if shell != shFish {
+				devboxShell.userShellrcPath = filepath.Join(dir, "userrc")
+				want = "userrc\n" + want + "history:" + devboxShell.historyFile + "\n"
+				// A function, because zsh's rc file uses `local`.
+				script = `rc() { . "$1"; }; rc "$1"; printf 'history:%s\n' "$HISTFILE"; eval "$` +
+					devboxShell.devbox.refreshAliasEnvVar() + `"`
+			}
+			rcPath, err := devboxShell.writeDevboxShellrc()
+			if err != nil {
+				t.Fatal("Got writeDevboxShellrc error:", err)
+			}
+
+			args := []string{"-c", script, rcPath}
+			if shell != shFish {
+				args = []string{"-c", script, "sh", rcPath}
+			}
+			cmd := exec.Command(shellPath, args...)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("Got error running the shellrc: %v\n%s", err, out)
+			}
+			if diff := cmp.Diff(want, string(out)); diff != "" {
+				t.Errorf("Wrong shellrc output (-want +got):\n%s", diff)
+			}
+			got, err := os.ReadFile(refreshDirFile)
+			if err != nil {
+				t.Fatal("The refresh command didn't run devbox:", err)
+			}
+			if diff := cmp.Diff(dir, string(got)); diff != "" {
+				t.Errorf("Wrong directory in the refresh command (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestShellPath(t *testing.T) {
 	tests := []struct {
 		name     string
