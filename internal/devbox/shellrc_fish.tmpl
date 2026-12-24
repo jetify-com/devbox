@@ -51,10 +51,10 @@ end
 
 # Switch to the directory where devbox.json config is
 set workingDir (pwd)
-cd "{{ .ProjectDir }}" || exit
+cd {{ doubleQuote .ProjectDir }} || exit
 
 # Source the hooks file, which contains the project's init hooks and plugin hooks.
-source "{{ .HooksFilePath }}"
+source {{ doubleQuote .HooksFilePath }}
 
 cd "$workingDir" || exit
 
@@ -68,6 +68,6 @@ cd "$workingDir" || exit
 
 # Add refresh alias (only if it doesn't already exist)
 if not type {{ .RefreshAliasName }} >/dev/null 2>&1
-  export {{ .RefreshAliasEnvVar }}='{{ .RefreshCmd }}'
-  alias {{ .RefreshAliasName }}='{{ .RefreshCmd }}'
+  export {{ .RefreshAliasEnvVar }}={{ singleQuote .RefreshCmd }}
+  alias {{ .RefreshAliasName }}={{ singleQuote .RefreshCmd }}
 end

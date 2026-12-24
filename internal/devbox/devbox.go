@@ -442,7 +442,7 @@ func (d *Devbox) EnvExports(ctx context.Context, opts devopt.EnvExportsOpts) (st
 	}
 
 	if opts.RunHooks {
-		hooksStr := ". \"" + shellgen.ScriptPath(d.ProjectDir(), shellgen.HooksFilename) + "\""
+		hooksStr := ". " + doubleQuote(shellgen.ScriptPath(d.ProjectDir(), shellgen.HooksFilename), isFishShell())
 		envStr = fmt.Sprintf("%s\n%s;\n", envStr, hooksStr)
 	}
 
