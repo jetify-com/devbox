@@ -5,11 +5,13 @@ package services
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/f1bonacc1/process-compose/src/types"
@@ -107,6 +109,10 @@ func ListServices(ctx context.Context, projectDir string, w io.Writer) ([]Proces
 				ExitCode:  process.ExitCode,
 			})
 		}
+		// process-compose returns processes in random order.
+		slices.SortFunc(results, func(a, b Process) int {
+			return cmp.Compare(a.Name, b.Name)
+		})
 		return results, nil
 	default:
 		return results, fmt.Errorf("unable to list services: %s", body)
