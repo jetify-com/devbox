@@ -105,3 +105,13 @@ func TestEnvrcContentQuotesArgs(t *testing.T) {
 		t.Errorf("devbox args = %q, want %q\ncontent:\n%s", got, want, buf)
 	}
 }
+
+func TestEnvrcContentWithoutEnvFile(t *testing.T) {
+	buf := &bytes.Buffer{}
+	if err := EnvrcContent(buf, devopt.EnvFlags{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "dotenv_if_exists") {
+		t.Errorf("content loads an env file that was never set:\n%s", buf)
+	}
+}
