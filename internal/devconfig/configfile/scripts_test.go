@@ -22,6 +22,31 @@ func TestNullScriptIsInvalid(t *testing.T) {
 	require.ErrorContains(t, err, "cannot have an empty script body in devbox.json: foo")
 }
 
+func TestScriptNameValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		wantErr string
+	}{
+		{name: "lint/fix", wantErr: "cannot have script name with a slash in devbox.json: lint/fix"},
+		{name: "../x", wantErr: "cannot have script name with a slash in devbox.json: ../x"},
+		{name: ".hooks", wantErr: "cannot use reserved script name in devbox.json: .hooks"},
+		{name: ".cmd", wantErr: "cannot use reserved script name in devbox.json: .cmd"},
+		{name: "lint:fix"},
+		{name: "build.prod"},
+		{name: ".hidden"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := LoadBytes([]byte(`{"shell": {"scripts": {"` + test.name + `": "echo hi"}}}`))
+			if test.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, test.wantErr)
+			}
+		})
+	}
+}
+
 func TestScriptsInOrderPreservesSourceOrder(t *testing.T) {
 	config := []byte(`{
 		"shell": {

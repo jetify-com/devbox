@@ -273,6 +273,19 @@ func validateScripts(cfg *ConfigFile) error {
 				"cannot have script name with whitespace in devbox.json: %s", name,
 			)
 		}
+		// Each script is written to a file with its name (see shellgen.ScriptPath).
+		if strings.Contains(name, "/") {
+			return errors.Errorf(
+				"cannot have script name with a slash in devbox.json: %s", name,
+			)
+		}
+		// Devbox writes its own files with these names (see shellgen.HooksFilename
+		// and shellgen.ArbitraryCmdFilename).
+		if name == ".hooks" || name == ".cmd" {
+			return errors.Errorf(
+				"cannot use reserved script name in devbox.json: %s", name,
+			)
+		}
 		if strings.TrimSpace(scripts[name].String()) == "" {
 			return errors.Errorf(
 				"cannot have an empty script body in devbox.json: %s", name,
