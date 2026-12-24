@@ -280,8 +280,8 @@ func validateScripts(cfg *ConfigFile) error {
 			)
 		}
 		// Devbox writes its own files with these names (see shellgen.HooksFilename
-		// and shellgen.ArbitraryCmdFilename).
-		if name == ".hooks" || name == ".cmd" {
+		// and shellgen.ArbitraryCmdFilename). Ignore case, as some file systems do.
+		if strings.EqualFold(name, ".hooks") || strings.EqualFold(name, ".cmd") {
 			return errors.Errorf(
 				"cannot use reserved script name in devbox.json: %s", name,
 			)

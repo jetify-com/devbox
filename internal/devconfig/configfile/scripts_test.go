@@ -31,6 +31,7 @@ func TestScriptNameValidation(t *testing.T) {
 		{name: "../x", wantErr: "cannot have script name with a slash in devbox.json: ../x"},
 		{name: ".hooks", wantErr: "cannot use reserved script name in devbox.json: .hooks"},
 		{name: ".cmd", wantErr: "cannot use reserved script name in devbox.json: .cmd"},
+		{name: ".HOOKS", wantErr: "cannot use reserved script name in devbox.json: .HOOKS"},
 		{name: "lint:fix"},
 		{name: "build.prod"},
 		{name: ".hidden"},
