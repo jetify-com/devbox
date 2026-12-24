@@ -13,13 +13,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"text/template"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/samber/lo"
 	"go.jetify.com/devbox/internal/boxcli/usererr"
 	buildpkg "go.jetify.com/devbox/internal/build"
@@ -159,15 +162,9 @@ func CreateEnvrc(ctx context.Context, opts devopt.EnvrcOpts) error {
 	}
 	defer file.Close()
 
-	flags := []string{}
-
-	if len(opts.EnvMap) > 0 {
-		for k, v := range opts.EnvMap {
-			flags = append(flags, fmt.Sprintf("--env %s=%s", k, v))
-		}
-	}
+	flags := formatEnvArgs(opts.EnvMap)
 	if opts.EnvFile != "" {
-		flags = append(flags, fmt.Sprintf("--env-file %s", opts.EnvFile))
+		flags = append(flags, "--env-file "+shellescape.Quote(opts.EnvFile))
 	}
 
 	configDir, err := getRelativePathToConfig(opts.EnvrcDir, opts.ConfigDir)
@@ -269,20 +266,33 @@ func (g *Options) getDevcontainerContent() *devcontainerObject {
 }
 
 func EnvrcContent(w io.Writer, envFlags devopt.EnvFlags, configDir string) error {
-	t := template.Must(template.ParseFS(tmplFS, "tmpl/envrcContent.tmpl"))
+	tmpl := template.Must(template.ParseFS(tmplFS, "tmpl/envrcContent.tmpl"))
 	envFlag := ""
-	if len(envFlags.EnvMap) > 0 {
-		for k, v := range envFlags.EnvMap {
-			envFlag += fmt.Sprintf("--env %s=%s ", k, v)
-		}
+	for _, arg := range formatEnvArgs(envFlags.EnvMap) {
+		envFlag += arg + " "
+	}
+	// Quote turns "" into "''", which the template would treat as set.
+	envFile := ""
+	if envFlags.EnvFile != "" {
+		envFile = shellescape.Quote(envFlags.EnvFile)
 	}
 
-	return t.Execute(w, map[string]string{
+	return tmpl.Execute(w, map[string]string{
 		"EnvFlag":   envFlag,
-		"EnvFile":   envFlags.EnvFile,
+		"EnvFile":   envFile,
 		"ConfigDir": formatConfigDirArg(configDir),
 		"DocsURL":   buildpkg.DocsURL("ide-configuration/direnv/"),
 	})
+}
+
+// formatEnvArgs returns one shell-quoted --env argument per variable, sorted by
+// name so that generating the file again gives the same output.
+func formatEnvArgs(envMap map[string]string) []string {
+	args := []string{}
+	for _, k := range slices.Sorted(maps.Keys(envMap)) {
+		args = append(args, "--env "+shellescape.Quote(k+"="+envMap[k]))
+	}
+	return args
 }
 
 func formatConfigDirArg(configDir string) string {
@@ -290,5 +300,5 @@ func formatConfigDirArg(configDir string) string {
 		return ""
 	}
 
-	return "--config " + configDir
+	return "--config " + shellescape.Quote(configDir)
 }
