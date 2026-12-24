@@ -47,6 +47,7 @@ func runInstallNixCmd(cmd *cobra.Command) error {
 			"Nix is already installed. If this is incorrect "+
 				"please remove the nix-shell binary from your path.\n",
 		)
+		return nil
 	}
 	return new(nix.Installer).Run(cmd.Context())
 }
