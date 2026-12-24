@@ -614,7 +614,7 @@ func TestRunRemovesShellrcDir(t *testing.T) {
 			// A fake shell that records the shellrc files it can see.
 			seen := filepath.Join(t.TempDir(), "seen")
 			binPath := filepath.Join(t.TempDir(), "fakeshell")
-			script := "#!/bin/sh\nls " + tmpDir + "/devbox*/shellrc > " + seen + "\n"
+			script := "#!/bin/sh\nls '" + tmpDir + "'/devbox*/shellrc > '" + seen + "'\n"
 			if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
