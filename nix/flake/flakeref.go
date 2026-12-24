@@ -136,26 +136,8 @@ func parseURLRef(ref string) (parsed Ref, fragment string, err error) {
 
 	switch refURL.Scheme {
 	case "", "flake":
-		// [flake:]<flake-id>(/<rev-or-ref>(/rev)?)?
-
-		parsed.Type = TypeIndirect
-		split, err := splitPathOrOpaque(refURL, -1)
-		if err != nil {
-			return Ref{}, "", redact.Errorf("parse flake reference URL path: %v", err)
-		}
-		if len(split) == 0 {
-			return Ref{}, "", redact.Errorf("flake reference is missing an ID")
-		}
-		parsed.ID = split[0]
-		if len(split) > 1 {
-			if isGitHash(split[1]) {
-				parsed.Rev = split[1]
-			} else {
-				parsed.Ref = split[1]
-			}
-		}
-		if len(split) > 2 && parsed.Rev == "" {
-			parsed.Rev = split[2]
+		if err := parseIndirectRef(refURL, &parsed); err != nil {
+			return Ref{}, "", err
 		}
 	case "path":
 		// [path:]<path>(\?<params)?
@@ -254,6 +236,31 @@ func parseURLRef(ref string) (parsed Ref, fragment string, err error) {
 		return Ref{}, "", redact.Errorf("unsupported flake reference URL scheme: %s", redact.Safe(refURL.Scheme))
 	}
 	return parsed, fragment, nil
+}
+
+func parseIndirectRef(refURL *url.URL, parsed *Ref) error {
+	// [flake:]<flake-id>(/<rev-or-ref>(/rev)?)?
+
+	parsed.Type = TypeIndirect
+	split, err := splitPathOrOpaque(refURL, -1)
+	if err != nil {
+		return redact.Errorf("parse flake reference URL path: %v", err)
+	}
+	if len(split) == 0 {
+		return redact.Errorf("flake reference is missing an ID")
+	}
+	parsed.ID = split[0]
+	if len(split) > 1 {
+		if isGitHash(split[1]) {
+			parsed.Rev = split[1]
+		} else {
+			parsed.Ref = split[1]
+		}
+	}
+	if len(split) > 2 && parsed.Rev == "" {
+		parsed.Rev = split[2]
+	}
+	return nil
 }
 
 func parseGitHubRef(refURL *url.URL, parsed *Ref) error {
