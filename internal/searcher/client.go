@@ -226,7 +226,27 @@ var retryBackoff = func(attempt int) time.Duration {
 	return time.Duration(attempt) * 250 * time.Millisecond
 }
 
-func execGet[T any](ctx context.Context, url string) (*T, error) {
+// requestTimeout bounds one search-service call, retries included, when the
+// caller's context has no deadline. Callers such as lock.Resolve still pass
+// context.TODO(), and http.DefaultClient has no timeout of its own, so a stalled
+// connection would hang add/install forever. A variable so tests can shorten it.
+var requestTimeout = 30 * time.Second
+
+func execGet[T any](ctx context.Context, url string) (result *T, err error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+		// The deadline is ours, not the caller's: report it as an outage so
+		// callers keep their ErrUnavailable handling (the nixpkgs fallback in
+		// addToConfig must not run for a stalled lookup). Caller cancellation
+		// is left as it is.
+		defer func() {
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				err = redact.Errorf("%w: %w", redact.Safe(ErrUnavailable), err)
+			}
+		}()
+	}
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
