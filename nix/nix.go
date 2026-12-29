@@ -170,8 +170,8 @@ func (n *Nix) Info() (Info, error) {
 	// executable outside of the once. This allows us to retry after
 	// installing Nix.
 	cmd := n.Command("--version", "--debug")
-	if cmd.err != nil {
-		return Info{}, cmd.err
+	if cmd.lookupErr != nil {
+		return Info{}, cmd.lookupErr
 	}
 
 	n.infoOnce.Do(func() {
