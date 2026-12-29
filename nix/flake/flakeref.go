@@ -136,23 +136,8 @@ func parseURLRef(ref string) (parsed Ref, fragment string, err error) {
 
 	switch refURL.Scheme {
 	case "", "flake":
-		// [flake:]<flake-id>(/<rev-or-ref>(/rev)?)?
-
-		parsed.Type = TypeIndirect
-		split, err := splitPathOrOpaque(refURL, -1)
-		if err != nil {
-			return Ref{}, "", redact.Errorf("parse flake reference URL path: %v", err)
-		}
-		parsed.ID = split[0]
-		if len(split) > 1 {
-			if isGitHash(split[1]) {
-				parsed.Rev = split[1]
-			} else {
-				parsed.Ref = split[1]
-			}
-		}
-		if len(split) > 2 && parsed.Rev == "" {
-			parsed.Rev = split[2]
+		if err := parseIndirectRef(refURL, &parsed); err != nil {
+			return Ref{}, "", err
 		}
 	case "path":
 		// [path:]<path>(\?<params)?
@@ -253,6 +238,31 @@ func parseURLRef(ref string) (parsed Ref, fragment string, err error) {
 	return parsed, fragment, nil
 }
 
+func parseIndirectRef(refURL *url.URL, parsed *Ref) error {
+	// [flake:]<flake-id>(/<rev-or-ref>(/rev)?)?
+
+	parsed.Type = TypeIndirect
+	split, err := splitPathOrOpaque(refURL, -1)
+	if err != nil {
+		return redact.Errorf("parse flake reference URL path: %v", err)
+	}
+	if len(split) == 0 {
+		return redact.Errorf("flake reference is missing an ID")
+	}
+	parsed.ID = split[0]
+	if len(split) > 1 {
+		if isGitHash(split[1]) {
+			parsed.Rev = split[1]
+		} else {
+			parsed.Ref = split[1]
+		}
+	}
+	if len(split) > 2 && parsed.Rev == "" {
+		parsed.Rev = split[2]
+	}
+	return nil
+}
+
 func parseGitHubRef(refURL *url.URL, parsed *Ref) error {
 	// github:<owner>/<repo>(/<rev-or-ref>)?(\?<params>)?
 
@@ -264,6 +274,9 @@ func parseGitHubRef(refURL *url.URL, parsed *Ref) error {
 	split, err := splitPathOrOpaque(refURL, 3)
 	if err != nil {
 		return err
+	}
+	if len(split) < 2 {
+		return redact.Errorf("github flake reference must have an owner and a repo")
 	}
 	parsed.Owner = split[0]
 	parsed.Repo = split[1]
@@ -525,6 +538,9 @@ func splitPathOrOpaque(u *url.URL, n int) ([]string, error) {
 	// We don't want an empty element if the path is rooted.
 	if upath[0] == '/' {
 		upath = upath[1:]
+		if upath == "" {
+			return nil, nil
+		}
 	}
 	upath = path.Clean(upath)
 

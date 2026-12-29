@@ -183,6 +183,24 @@ func TestParseFlakeRefError(t *testing.T) {
 			}
 		}
 	})
+	t.Run("MissingID", func(t *testing.T) {
+		in := []string{"flake:", "flake:/", "?dir=subdir"}
+		for _, ref := range in {
+			_, err := ParseRef(ref)
+			if err == nil {
+				t.Error("got nil error for bad flakeref:", ref)
+			}
+		}
+	})
+	t.Run("GitHubMissingOwnerOrRepo", func(t *testing.T) {
+		in := []string{"github:", "github:/", "github:NixOS", "github:NixOS/", "github:NixOS?dir=subdir"}
+		for _, ref := range in {
+			_, err := ParseRef(ref)
+			if err == nil {
+				t.Error("got nil error for bad flakeref:", ref)
+			}
+		}
+	})
 	t.Run("GitHubInvalidRefRevCombo", func(t *testing.T) {
 		in := []string{
 			"github:NixOS/nix?ref=v1.2.3&rev=5233fd2ba76a3accb5aaa999c00509a11fd0793c",
