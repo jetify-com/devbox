@@ -192,7 +192,13 @@ func readFromFile(path string) (*Config, error) {
 		return nil, err
 	}
 	config.Root.AbsRootPath, err = filepath.Abs(path)
-	return config, err
+	if err != nil {
+		return nil, err
+	}
+	if err := config.Root.ResolveVersionFiles(); err != nil {
+		return nil, err
+	}
+	return config, nil
 }
 
 func LoadConfigFromURL(ctx context.Context, url string) (*Config, error) {
