@@ -15,6 +15,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/samber/lo"
 	"github.com/samber/lo/mutable"
+	"go.jetify.com/devbox/internal/boxcli/usererr"
 	"go.jetify.com/devbox/internal/build"
 	"go.jetify.com/devbox/internal/cachehash"
 	"go.jetify.com/devbox/internal/conf"
@@ -205,6 +206,12 @@ func LoadConfigFromURL(ctx context.Context, url string) (*Config, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
+
+	// Don't parse an error page as a config. A 404 with a JSON body such as
+	// {"message":"Not Found"} would otherwise load as an empty config.
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return nil, usererr.New("failed to download devbox config from %s: %s", url, res.Status)
+	}
 
 	data, err := io.ReadAll(res.Body)
 	if err != nil {
