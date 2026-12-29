@@ -20,15 +20,15 @@ content readable.
 
 {{- if .OriginalInitPath -}}
 {{- if eq .ShellName "zsh" -}}
-if [ -f "{{ .OriginalInitPath }}" ]; then
+if [ -f {{ doubleQuote .OriginalInitPath }} ]; then
   local DEVBOX_ZDOTDIR="$ZDOTDIR"
-  export ZDOTDIR="{{dirPath .OriginalInitPath}}"
-  . "{{ .OriginalInitPath }}"
+  export ZDOTDIR={{ doubleQuote (dirPath .OriginalInitPath) }}
+  . {{ doubleQuote .OriginalInitPath }}
   export ZDOTDIR="$DEVBOX_ZDOTDIR"
 fi
 {{ else -}}
-if [ -f "{{ .OriginalInitPath }}" ]; then
-  . "{{ .OriginalInitPath }}"
+if [ -f {{ doubleQuote .OriginalInitPath }} ]; then
+  . {{ doubleQuote .OriginalInitPath }}
 fi
 {{ end -}}
 {{ end -}}
@@ -44,7 +44,7 @@ We need to set HISTFILE here because when starting a new shell, the shell will
 ignore the existing value of HISTFILE.
 */ -}}
 {{- if .HistoryFile }}
-HISTFILE="{{ .HistoryFile }}"
+HISTFILE={{ doubleQuote .HistoryFile }}
 {{- end }}
 
 # If the user hasn't specified they want to handle the prompt themselves,
@@ -57,10 +57,10 @@ fi
 
 # Run plugin and user init hooks from the devbox.json directory.
 working_dir="$(pwd)"
-cd "{{ .ProjectDir }}" || exit
+cd {{ doubleQuote .ProjectDir }} || exit
 
 # Source the hooks file, which contains the project's init hooks and plugin hooks.
-. "{{ .HooksFilePath }}"
+. {{ doubleQuote .HooksFilePath }}
 
 cd "$working_dir" || exit
 
@@ -74,6 +74,6 @@ cd "$working_dir" || exit
 
 # Add refresh alias (only if it doesn't already exist)
 if ! type {{ .RefreshAliasName }} >/dev/null 2>&1; then
-  export {{ .RefreshAliasEnvVar }}='{{ .RefreshCmd }}'
-  alias {{ .RefreshAliasName }}='{{ .RefreshCmd }}'
+  export {{ .RefreshAliasEnvVar }}={{ singleQuote .RefreshCmd }}
+  alias {{ .RefreshAliasName }}={{ singleQuote .RefreshCmd }}
 fi

@@ -42,7 +42,7 @@ func (d *Devbox) refreshAliasName() string {
 }
 
 func (d *Devbox) refreshCmd() string {
-	devboxCmd := fmt.Sprintf("shellenv --preserve-path-stack -c %q", d.projectDir)
+	devboxCmd := "shellenv --preserve-path-stack -c " + doubleQuote(d.projectDir, isFishShell())
 	if d.isGlobal() {
 		devboxCmd = "global shellenv --preserve-path-stack -r"
 	}
@@ -56,22 +56,22 @@ func (d *Devbox) refreshAlias() string {
 	if isFishShell() {
 		return fmt.Sprintf(
 			`if not type %[1]s >/dev/null 2>&1
-	export %[2]s='%[3]s'
-	alias %[1]s='%[3]s'
+	export %[2]s=%[3]s
+	alias %[1]s=%[3]s
 end`,
 			d.refreshAliasName(),
 			d.refreshAliasEnvVar(),
-			d.refreshCmd(),
+			singleQuote(d.refreshCmd(), true),
 		)
 	}
 	return fmt.Sprintf(
 		`if ! type %[1]s >/dev/null 2>&1; then
-	export %[2]s='%[3]s'
-	alias %[1]s='%[3]s'
+	export %[2]s=%[3]s
+	alias %[1]s=%[3]s
 fi`,
 		d.refreshAliasName(),
 		d.refreshAliasEnvVar(),
-		d.refreshCmd(),
+		singleQuote(d.refreshCmd(), false),
 	)
 }
 

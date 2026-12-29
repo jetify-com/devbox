@@ -28,11 +28,18 @@ import (
 
 //go:embed shellrc.tmpl
 var shellrcText string
-var shellrcTmpl = template.Must(template.New("shellrc").Funcs(template.FuncMap{"dirPath": filepath.Dir}).Parse(shellrcText))
+var shellrcTmpl = template.Must(template.New("shellrc").Funcs(template.FuncMap{
+	"dirPath":     filepath.Dir,
+	"doubleQuote": func(s string) string { return doubleQuote(s, false) },
+	"singleQuote": func(s string) string { return singleQuote(s, false) },
+}).Parse(shellrcText))
 
 //go:embed shellrc_fish.tmpl
 var fishrcText string
-var fishrcTmpl = template.Must(template.New("shellrc_fish").Parse(fishrcText))
+var fishrcTmpl = template.Must(template.New("shellrc_fish").Funcs(template.FuncMap{
+	"doubleQuote": func(s string) string { return doubleQuote(s, true) },
+	"singleQuote": func(s string) string { return singleQuote(s, true) },
+}).Parse(fishrcText))
 
 type name string
 
@@ -364,15 +371,14 @@ func (s *DevboxShell) aliasLines() []string {
 
 	lines := make([]string, 0, len(names))
 	for _, name := range names {
-		lines = append(lines, fmt.Sprintf("alias %s=%s", name, s.quoteAliasValue(aliases[name])))
+		lines = append(lines, fmt.Sprintf("alias %s=%s", name, singleQuote(aliases[name], s.name == shFish)))
 	}
 	return lines
 }
 
-// quoteAliasValue single-quotes an alias value so it is passed verbatim to the
-// shell's `alias` builtin, escaping any embedded quotes for the current shell.
-func (s *DevboxShell) quoteAliasValue(value string) string {
-	if s.name == shFish {
+// singleQuote single-quotes value so that the shell passes it on verbatim.
+func singleQuote(value string, isFish bool) string {
+	if isFish {
 		// Inside fish single quotes, only \\ and \' are escape sequences.
 		value = strings.ReplaceAll(value, `\`, `\\`)
 		value = strings.ReplaceAll(value, `'`, `\'`)
@@ -382,6 +388,26 @@ func (s *DevboxShell) quoteAliasValue(value string) string {
 	// then reopen, i.e. ' -> '\''.
 	value = strings.ReplaceAll(value, `'`, `'\''`)
 	return "'" + value + "'"
+}
+
+// doubleQuote double-quotes value and escapes everything the shell would expand
+// in it.
+func doubleQuote(value string, isFish bool) string {
+	special := "\\\"$`"
+	if isFish {
+		// Backticks aren't special in fish, and it keeps a backslash before one.
+		special = "\\\"$"
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range value {
+		if strings.ContainsRune(special, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // setupShellStartupFiles creates initialization files for the shell by sourcing the user's originals.
