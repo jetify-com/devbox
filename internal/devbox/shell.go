@@ -234,6 +234,17 @@ func (s *DevboxShell) Run() error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
+	// Remove the temp dir once the shell exits, unless its path is passed in
+	// an environment variable (ZDOTDIR or ENV). Processes that outlive the
+	// shell, such as a tmux server, inherit that variable and still need it.
+	if len(extraEnv) == 0 {
+		defer func() {
+			if err := os.RemoveAll(filepath.Dir(shellrc)); err != nil {
+				slog.Debug("failed to remove devbox shellrc dir", "err", err)
+			}
+		}()
+	}
+
 	slog.Debug("executing shell", "shell", s.binPath, "args", cmd.Args)
 	err = cmd.Run()
 

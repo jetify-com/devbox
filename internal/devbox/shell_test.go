@@ -593,3 +593,53 @@ func TestWriteDevboxShellrcZDOTDIRWithSpaces(t *testing.T) {
 		t.Errorf("guard line did not take the true branch; output: %q\nline: %s", out, guardLine)
 	}
 }
+
+func TestRunRemovesShellrcDir(t *testing.T) {
+	testCases := []struct {
+		shell name
+		// keep is true when the shellrc dir is exported to child processes.
+		keep bool
+	}{
+		{shell: shBash},
+		{shell: shFish},
+		{shell: shZsh, keep: true},
+		{shell: shPosix, keep: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(string(testCase.shell), func(t *testing.T) {
+			tmpDir := t.TempDir()
+			t.Setenv("TMPDIR", tmpDir)
+
+			// A fake shell that records the shellrc files it can see.
+			seen := filepath.Join(t.TempDir(), "seen")
+			binPath := filepath.Join(t.TempDir(), "fakeshell")
+			script := "#!/bin/sh\nls '" + tmpDir + "'/devbox*/shellrc > '" + seen + "'\n"
+			if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			shell := &DevboxShell{
+				devbox:     &Devbox{projectDir: "/test/project"},
+				name:       testCase.shell,
+				binPath:    binPath,
+				projectDir: "/test/project",
+				env:        map[string]string{},
+			}
+			if err := shell.Run(); err != nil {
+				t.Fatal("Got Run error:", err)
+			}
+
+			if content, err := os.ReadFile(seen); err != nil || len(content) == 0 {
+				t.Fatalf("shellrc was not there while the shell ran: %q, %v", content, err)
+			}
+			left, err := filepath.Glob(filepath.Join(tmpDir, "devbox*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept := len(left) == 1; kept != testCase.keep {
+				t.Errorf("shellrc dir kept = %v, want %v (found %v)", kept, testCase.keep, left)
+			}
+		})
+	}
+}
