@@ -114,6 +114,25 @@ func nixpkgsCommitFilePath() string {
 	return filepath.Join(cacheDir, "nixpkgs.json")
 }
 
+const (
+	nixpkgsUnstable = "nixpkgs-unstable"
+
+	// nixpkgsIntelMac is the last nixpkgs release that supports x86_64-darwin.
+	nixpkgsIntelMac = "nixpkgs-26.05-darwin"
+)
+
+// DefaultNixpkgsBranches lists every branch that DefaultNixpkgsBranch returns.
+var DefaultNixpkgsBranches = []string{nixpkgsUnstable, nixpkgsIntelMac}
+
+// DefaultNixpkgsBranch returns the nixpkgs branch to use on system when
+// devbox.json doesn't set nixpkgs.commit.
+func DefaultNixpkgsBranch(system string) string {
+	if system == "x86_64-darwin" {
+		return nixpkgsIntelMac
+	}
+	return nixpkgsUnstable
+}
+
 // IsGithubNixpkgsURL returns true if the package is a flake of the form:
 // github:NixOS/nixpkgs/...
 //

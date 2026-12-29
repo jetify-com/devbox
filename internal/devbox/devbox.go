@@ -255,7 +255,7 @@ func (d *Devbox) Stdenv() flake.Ref {
 		Type:  flake.TypeGitHub,
 		Owner: "NixOS",
 		Repo:  "nixpkgs",
-		Ref:   "nixpkgs-unstable",
+		Ref:   nix.DefaultNixpkgsBranch(nix.System()),
 		Rev:   d.cfg.NixPkgsCommitHash(),
 	}
 }
