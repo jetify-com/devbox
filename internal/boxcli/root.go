@@ -104,8 +104,8 @@ func RootCmd() *cobra.Command {
 	return command
 }
 
-func Execute(ctx context.Context, args []string) int {
-	defer debug.Recover()
+func Execute(ctx context.Context, args []string) (exitCode int) {
+	defer debug.Recover(&exitCode)
 	// Git plugins keep one clone per repo for the whole command.
 	defer plugin.RemoveGitClones()
 	rootCmd := RootCmd()

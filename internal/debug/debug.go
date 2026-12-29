@@ -39,7 +39,9 @@ func Enable()               { level.Set(slog.LevelDebug) }
 func IsEnabled() bool       { return slog.Default().Enabled(context.Background(), slog.LevelDebug) }
 func SetOutput(w io.Writer) { slog.SetDefault(slog.New(slog.NewTextHandler(w, &opts))) }
 
-func Recover() {
+// Recover reports a panic and sets exitCode to 1. It panics again if debug mode
+// is enabled. Callers must defer it directly.
+func Recover(exitCode *int) {
 	r := recover()
 	if r == nil {
 		return
@@ -51,6 +53,7 @@ func Recover() {
 		panic(r)
 	}
 	fmt.Fprintln(os.Stderr, "Error:", r)
+	*exitCode = 1
 }
 
 func EarliestStackTrace(err error) error {
