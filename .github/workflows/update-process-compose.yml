@@ -1,0 +1,162 @@
+name: update-process-compose
+# Opens a PR when nixsearch has a newer process-compose than the one we pin.
+#
+# Devbox pins process-compose twice: processComposeVersion in
+# internal/devbox/util.go (the binary, installed through nixsearch) and go.mod
+# (the library). TestProcessComposeVersionMatchesGoMod requires them to match,
+# so they have to move together, and only to versions nixsearch has. Dependabot
+# can't do either, so .github/dependabot.yml leaves process-compose to this job.
+#
+# The PR is opened as the release GitHub App (see release-weekly.yml), not
+# GITHUB_TOKEN, because PRs opened with GITHUB_TOKEN don't trigger cli-tests.
+
+on:
+  schedule:
+    - cron: "43 14 * * *" # Daily at 14:43 UTC.
+  workflow_dispatch:
+
+concurrency: update-process-compose
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # Adds -o pipefail.
+
+jobs:
+  update:
+    if: github.repository == 'jetify-com/devbox'
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 20
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Look for a newer version on nixsearch
+        id: check
+        run: |
+          current=$(sed -nE 's/^const processComposeVersion = "(.+)"$/\1/p' internal/devbox/util.go)
+          if [ -z "$current" ]; then
+            echo "::error::processComposeVersion not found in internal/devbox/util.go"
+            exit 1
+          fi
+
+          curl -fsSL --retry 3 --max-time 60 -o "$RUNNER_TEMP/pkg.json" \
+            "https://www.nixsearch.com/v2/pkg?name=process-compose"
+          # Newest stable release that builds on every system nixpkgs still
+          # supports (it dropped x86_64-darwin).
+          latest=$(jq -r '
+            def ok: (.broken or .build_failed or .insecure) | not;
+            [.releases[]
+              | select(.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              | select(ok and (.prerelease | not))
+              | select(["arm64 macOS", "arm64 Linux", "x86-64 Linux"]
+                  - [.platforms[] | select(ok) | "\(.arch) \(.os)"] == [])
+              | .version]
+            | max_by(split(".") | map(tonumber)) // empty
+          ' "$RUNNER_TEMP/pkg.json")
+          if [ -z "$latest" ]; then
+            echo "::error::nixsearch returned no usable process-compose release"
+            exit 1
+          fi
+
+          echo "Pinned: $current, newest on nixsearch: $latest"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$(printf '%s\n' "$current" "$latest" | sort -V | tail -n 1)" != "$current" ]; then
+            echo "newer=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint release App token
+        id: app-token
+        if: steps.check.outputs.newer == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Leave an existing PR for this version alone: it may carry someone's
+      # fixes, or have been closed on purpose.
+      - name: Check for an existing PR
+        id: existing
+        if: steps.check.outputs.newer == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all \
+            --head "bump-process-compose-$LATEST" --json url,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].url // empty')
+          if [ -n "$url" ]; then
+            echo "There's already a PR for $LATEST: $url"
+          else
+            echo "create=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install devbox
+        if: steps.existing.outputs.create == 'true'
+        uses: jetify-com/devbox-install-action@v0.16.0
+        with:
+          enable-cache: true
+
+      - name: Update util.go, go.mod, go.sum and vendor-hash
+        if: steps.existing.outputs.create == 'true'
+        env:
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          sed -i -E "s/^(const processComposeVersion = ).*/\1\"$LATEST\"/" internal/devbox/util.go
+          devbox run -- go get "github.com/f1bonacc1/process-compose@v$LATEST"
+          devbox run tidy
+          git diff --stat
+
+      - name: Open the PR
+        if: steps.existing.outputs.create == 'true'
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          bot_login="${APP_SLUG}[bot]"
+          bot_id=$(gh api "/users/${bot_login}" --jq .id)
+          git config user.name "$bot_login"
+          git config user.email "${bot_id}+${bot_login}@users.noreply.github.com"
+          gh auth setup-git
+
+          branch="bump-process-compose-$LATEST"
+          title="chore(deps): bump process-compose from $CURRENT to $LATEST"
+          git switch -c "$branch"
+          git add internal/devbox/util.go go.mod go.sum vendor-hash
+          git commit -m "$title"
+          # Force: replaces a branch left by a run that failed before opening its PR.
+          git push --force origin "$branch"
+
+          cat > "$RUNNER_TEMP/body.md" <<BODY
+          Bumps process-compose from $CURRENT to $LATEST, the newest version on [nixsearch](https://www.nixsearch.com/v2/pkg?name=process-compose).
+
+          Updates \`processComposeVersion\`, \`go.mod\`, \`go.sum\` and \`vendor-hash\` together.
+
+          Upstream changes: https://github.com/F1bonacc1/process-compose/compare/v$CURRENT...v$LATEST
+
+          Opened by \`.github/workflows/update-process-compose.yml\`.
+          BODY
+          url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "$title" --body-file "$RUNNER_TEMP/body.md")
+          echo "Opened $url" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Close our PRs for older versions.
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
+            --json number,headRefName,isCrossRepository \
+            --jq '.[] | select((.isCrossRepository | not) and (.headRefName | startswith("bump-process-compose-"))) | "\(.number) \(.headRefName)"' |
+            while read -r number head; do
+              [ "$head" = "$branch" ] && continue
+              gh pr close "$number" --repo "$GITHUB_REPOSITORY" --delete-branch \
+                --comment "Superseded by $url."
+            done

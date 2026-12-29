@@ -11,3 +11,17 @@ updates:
       go-modules:
         patterns:
           - "*"
+    ignore:
+      # Only update process-compose to versions available in
+      # https://www.nixsearch.com/v2/pkg?name=process-compose
+      #
+      # Dependabot can't check that, or update processComposeVersion
+      # (internal/devbox/util.go), which must match go.mod. So
+      # .github/workflows/update-process-compose.yml opens these PRs instead.
+      # Listing update-types, rather than ignoring the dependency outright, keeps
+      # Dependabot security updates on; the same rule applies to those PRs.
+      - dependency-name: "github.com/f1bonacc1/process-compose"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
