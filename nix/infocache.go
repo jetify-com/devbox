@@ -1,6 +1,8 @@
 package nix
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,8 +69,8 @@ func newInfoCache() *filecache.Cache[cachedInfo] {
 
 // infoCacheKey returns the key for caching the output of cmd. It identifies the
 // Nix binary by its resolved path (usually an immutable /nix/store path) and
-// includes the command arguments and any environment variables that affect the
-// output.
+// includes the command arguments, [Cmd.ExtraConfig] and any environment
+// variables that affect the output.
 func infoCacheKey(cmd *Cmd) string {
 	bin := cmd.Path
 	if resolved, err := filepath.EvalSymlinks(bin); err == nil {
@@ -86,6 +88,13 @@ func infoCacheKey(cmd *Cmd) string {
 		key.WriteString(env)
 		key.WriteString("=")
 		key.WriteString(os.Getenv(env))
+	}
+	if cmd.ExtraConfig != "" {
+		// Use a hash because ExtraConfig can hold secrets, such as access
+		// tokens, and part of the key ends up in the cache file name.
+		sum := sha256.Sum256([]byte(cmd.ExtraConfig))
+		key.WriteString("\x00ExtraConfig=")
+		key.WriteString(hex.EncodeToString(sum[:]))
 	}
 	return key.String()
 }
