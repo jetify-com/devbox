@@ -5,7 +5,9 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"text/tabwriter"
 
@@ -141,8 +143,8 @@ func (d *Devbox) ListServices(ctx context.Context, runInCurrentShell bool) error
 
 	fmt.Fprintln(d.stderr, "No services currently running. Run `devbox services up` to start them:")
 	fmt.Fprintln(d.stderr, "")
-	for _, s := range svcSet {
-		fmt.Fprintf(d.stderr, "  %s\n", s.Name)
+	for _, name := range slices.Sorted(maps.Keys(svcSet)) {
+		fmt.Fprintf(d.stderr, "  %s\n", name)
 	}
 	return nil
 }

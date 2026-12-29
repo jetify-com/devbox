@@ -684,19 +684,7 @@ func (d *Devbox) Services() (services.Services, error) {
 
 	userSvcs := services.FromUserProcessCompose(d.projectDir, d.customProcessComposeFile)
 
-	svcSet := lo.Assign(pluginSvcs, userSvcs)
-	keys := make([]string, 0, len(svcSet))
-	for k := range svcSet {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
-	result := services.Services{}
-	for _, k := range keys {
-		result[k] = svcSet[k]
-	}
-
-	return result, nil
+	return lo.Assign(pluginSvcs, userSvcs), nil
 }
 
 func (d *Devbox) execPrintDevEnv(ctx context.Context, usePrintDevEnvCache bool) (map[string]string, error) {
