@@ -1,0 +1,6 @@
+[project]
+name = "uv-demo"
+version = "0.1.0"
+description = "Example of using uv with Devbox"
+requires-python = ">=3.13"
+dependencies = ["emoji>=2.16.0"]

@@ -1,0 +1,17 @@
+{
+  "packages": [
+    "python@latest",
+    "uv@latest"
+  ],
+  "env": {
+    "UV_PYTHON_DOWNLOADS": "never"
+  },
+  "shell": {
+    "init_hook": [
+      "uv sync"
+    ],
+    "scripts": {
+      "run_test": "uv run main.py"
+    }
+  }
+}
