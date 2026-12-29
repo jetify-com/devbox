@@ -107,8 +107,8 @@ func Install(ctx context.Context, version string, w io.Writer) (string, error) {
 }
 
 // download installs the release archive for version into dir. It unpacks the
-// archive into a temporary directory and then renames that to dir, so that
-// dir only ever holds a complete binary.
+// archive into a temporary directory and then renames the binary into dir, so
+// that dir only ever holds a complete binary.
 func download(ctx context.Context, version, dir string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
@@ -151,18 +151,14 @@ func download(ctx context.Context, version, dir string) error {
 		return fmt.Errorf("%s doesn't contain a devbox binary", archiveName)
 	}
 
-	// Remove whatever is left of an earlier failed install.
-	if err := os.RemoveAll(dir); err != nil {
+	// Rename the binary and not its directory, because replacing a file is
+	// atomic. The binary is never missing or incomplete, even when several
+	// launchers install the same version at once, or when an earlier install
+	// failed and left dir behind.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(unpacked, dir); err != nil {
-		// Another launcher may have installed the same version first.
-		if isExecutable(filepath.Join(dir, "devbox")) {
-			return nil
-		}
-		return err
-	}
-	return nil
+	return os.Rename(filepath.Join(unpacked, "devbox"), filepath.Join(dir, "devbox"))
 }
 
 // fetchChecksum returns the SHA-256 checksum of archiveName from the
