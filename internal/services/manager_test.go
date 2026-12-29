@@ -4,12 +4,59 @@
 package services
 
 import (
+	"bytes"
 	"io"
+	"os"
 	"os/exec"
+	"runtime/pprof"
+	"strings"
+	"syscall"
 	"testing"
 
 	"go.jetify.com/devbox/internal/envir"
 )
+
+func TestLockFileTimeout(t *testing.T) {
+	holder, err := os.CreateTemp(t.TempDir(), "lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close() })
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	contender, err := os.OpenFile(holder.Name(), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = contender.Close() })
+	if err := lockFile(contender); err == nil || !strings.Contains(err.Error(), "file lock timed out") {
+		t.Fatalf("lockFile() = %v, want timeout", err)
+	}
+	if err := holder.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	probe, err := os.OpenFile(holder.Name(), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("cannot acquire lock after timed-out attempt: %v", err)
+	}
+
+	var stacks bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+		t.Fatal(err)
+	}
+	for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+		if strings.Contains(stack, "created by go.jetify.com/devbox/internal/services.lockFile") {
+			t.Errorf("lockFile left a goroutine running after timeout:\n%s", stack)
+		}
+	}
+}
 
 // TestGetProcessManagerPortReleasesLock verifies that GetProcessManagerPort
 // releases the global config file lock, so that it can be called repeatedly
