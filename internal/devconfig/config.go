@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -142,8 +143,17 @@ func Find(path string) (*Config, error) {
 
 // searchDir looks for a config file in dir. It does not search parent
 // directories.
+//
+// It first looks for devbox.json (or devbox.jsonc) directly in dir, and then
+// falls back to dir/.config/devbox.json (or devbox.jsonc). The latter lets
+// projects keep their root directory tidy by storing the config under .config. See jetify-com/devbox#2792.
 func searchDir(dir string) (*Config, error) {
+	// Try each valid name directly in dir first, then under .config.
+	try := slices.Clone(configfile.ValidNames)
 	for _, name := range configfile.ValidNames {
+		try = append(try, filepath.Join(configfile.ConfigSubdir, name))
+	}
+	for _, name := range try {
 		path := filepath.Join(dir, name)
 		slog.Debug("trying config file", "path", path)
 
@@ -158,6 +168,13 @@ func searchDir(dir string) (*Config, error) {
 		}
 		// Ignore directories that happen to share a config filename.
 		if errors.Is(err, errIsDirectory) {
+			continue
+		}
+		// A candidate nested under a subdirectory (e.g. .config/devbox.json)
+		// can't exist when an intermediate path component is a regular file.
+		// Treat that like a missing file so that callers such as
+		// searchParentDirs keep searching instead of stopping on the error.
+		if errors.Is(err, errNotDirectory) {
 			continue
 		}
 		// Stop if we found a config but couldn't load it.
