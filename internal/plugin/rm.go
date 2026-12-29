@@ -12,8 +12,16 @@ import (
 )
 
 func Remove(projectDir string, pkgs []string) error {
+	virtenvPath := filepath.Join(projectDir, VirtenvPath)
 	for _, pkg := range pkgs {
-		if err := os.RemoveAll(filepath.Join(projectDir, VirtenvPath, pkg)); err != nil {
+		target := filepath.Join(virtenvPath, pkg)
+		// Never remove the virtenv root itself (non-devbox packages have an
+		// empty canonical name) or anything outside it.
+		rel, err := filepath.Rel(virtenvPath, target)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) {
+			continue
+		}
+		if err := os.RemoveAll(target); err != nil {
 			return errors.WithStack(err)
 		}
 	}
