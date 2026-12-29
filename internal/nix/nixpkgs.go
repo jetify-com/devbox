@@ -124,10 +124,11 @@ func IsGithubNixpkgsURL(url string) bool {
 	return strings.HasPrefix(strings.ToLower(url), "github:nixos/nixpkgs/")
 }
 
-var hashFromNixPkgsRegex = regexp.MustCompile(`(?i)github:nixos/nixpkgs/([^#]+).*`)
+var hashFromNixPkgsRegex = regexp.MustCompile(`(?i)github:nixos/nixpkgs/([^#?]+).*`)
 
 // HashFromNixPkgsURL will (for example) return 5233fd2ba76a3accb5aaa999c00509a11fd0793c
-// from github:nixos/nixpkgs/5233fd2ba76a3accb5aaa999c00509a11fd0793c#hello
+// from github:nixos/nixpkgs/5233fd2ba76a3accb5aaa999c00509a11fd0793c#hello. Query
+// parameters such as ?lastModified=...&narHash=... are not part of the hash.
 func HashFromNixPkgsURL(url string) string {
 	matches := hashFromNixPkgsRegex.FindStringSubmatch(url)
 	if len(matches) == 2 {
