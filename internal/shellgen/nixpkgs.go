@@ -30,6 +30,9 @@ func getNixpkgsInfo(commitHash string) *NixpkgsInfo {
 	}
 }
 
+// nixpkgsHTTPClient is a variable so tests can observe the response body.
+var nixpkgsHTTPClient = &http.Client{Timeout: 3 * time.Second}
+
 func nixpkgsMirrorURL(commitHash string) string {
 	baseURL := os.Getenv(envir.DevboxCache)
 	if baseURL == "" {
@@ -38,10 +41,13 @@ func nixpkgsMirrorURL(commitHash string) string {
 
 	// Check that the mirror is responsive and has the tar file. We can't
 	// leave this up to Nix because fetchTarball will retry indefinitely.
-	client := &http.Client{Timeout: 3 * time.Second}
 	mirrorURL := fmt.Sprintf("%s/nixos/nixpkgs/archive/%s.tar.gz", baseURL, commitHash)
-	resp, err := client.Head(mirrorURL)
-	if err != nil || resp.StatusCode != http.StatusOK {
+	resp, err := nixpkgsHTTPClient.Head(mirrorURL)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
 		return ""
 	}
 	return mirrorURL
