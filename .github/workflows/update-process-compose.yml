@@ -55,8 +55,8 @@ jobs:
             [.releases[]
               | select(.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
               | select(ok and (.prerelease | not))
-              | select(["aarch64-darwin", "aarch64-linux", "x86_64-linux"]
-                  - [.platforms[] | select(ok) | .system] == [])
+              | select(["arm64 macOS", "arm64 Linux", "x86-64 Linux"]
+                  - [.platforms[] | select(ok) | "\(.arch) \(.os)"] == [])
               | .version]
             | max_by(split(".") | map(tonumber)) // empty
           ' "$RUNNER_TEMP/pkg.json")
