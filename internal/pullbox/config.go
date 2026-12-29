@@ -38,6 +38,7 @@ func (p *pullbox) pullTextDevboxConfig(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(tmpDir)
 	if err = cfg.Root.SaveTo(tmpDir); err != nil {
 		return err
 	}

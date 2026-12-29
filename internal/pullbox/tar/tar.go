@@ -37,6 +37,7 @@ func Extract(data []byte) (string, error) {
 	cmd := exec.Command("tar", "-xf", tempFile.Name(), "-C", tempDir)
 
 	if err = cmd.Run(); err != nil {
+		_ = os.RemoveAll(tempDir)
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			waitStatus := exitErr.Sys().(syscall.WaitStatus)
