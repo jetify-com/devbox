@@ -5,8 +5,10 @@ package lock
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -184,9 +186,7 @@ func buildLockSystemInfos(pkg *searcher.PackageVersion) (map[string]*SystemInfo,
 		sysInfo := _sysInfo // capture range variable
 
 		group.Go(func() error {
-			// We should use devpkg.BinaryCache here, but it'll cause a circular reference
-			// Just hardcoding for now. Maybe we should move that to nix.DefaultBinaryCache?
-			path, err := nix.StorePathFromHashPart(ctx, sysInfo.StoreHash, "https://cache.nixos.org")
+			path, err := storePathFromBinaryCaches(ctx, sysInfo.StoreHash)
 			if err != nil {
 				// Should we report this to sentry to collect data?
 				slog.Error("failed to resolve store path", "system", sysName, "store_hash", sysInfo.StoreHash, "err", err)
@@ -213,6 +213,32 @@ func buildLockSystemInfos(pkg *searcher.PackageVersion) (map[string]*SystemInfo,
 		sysInfos[sysName] = sysInfo
 	}
 	return sysInfos, nil
+}
+
+// storePathFromBinaryCaches returns the full store path for hash from the first
+// binary cache that has it. Caches with credentials in their URL are skipped
+// because the URL is passed as a command argument, which would expose the
+// credentials in logs, error messages and the process list.
+func storePathFromBinaryCaches(ctx context.Context, hash string) (string, error) {
+	var errs []error
+	for _, cache := range cachesWithoutCredentials(nix.BinaryCaches()) {
+		path, err := nix.StorePathFromHashPart(ctx, hash, cache)
+		if err == nil {
+			return path, nil
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 0 {
+		return "", stderrors.New("no binary caches to query")
+	}
+	return "", stderrors.Join(errs...)
+}
+
+func cachesWithoutCredentials(caches []string) []string {
+	return lo.Filter(caches, func(cache string, _ int) bool {
+		u, err := url.Parse(cache)
+		return err == nil && u.User == nil
+	})
 }
 
 func lockFlake(ctx context.Context, ref flake.Ref, refresh bool) (flake.Ref, error) {
