@@ -16,11 +16,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// binaryCache is the store that is checked for this package's binaries. A
-// package whose outputs are found there is installed by its store path instead
-// of being evaluated from nixpkgs.
-const binaryCache = "https://cache.nixos.org"
-
 // useDefaultOutputs is a special value for the outputName parameter of
 // fetchNarInfoStatusOnce, which indicates that the default outputs should be
 // used.
@@ -36,7 +31,9 @@ func (p *Package) IsOutputInBinaryCache(outputName string) (bool, error) {
 	return p.areExpectedOutputsInCacheOnce(outputName)
 }
 
-// IsInBinaryCache returns true if the package is in the binary cache.
+// IsInBinaryCache returns true if the package is in one of the binary caches that
+// Nix is configured to substitute from. Such a package is installed by its store
+// path instead of being evaluated from its flake.
 // ALERT: Callers in a perf-sensitive code path should call FillNarInfoCache
 // before calling this function.
 func (p *Package) IsInBinaryCache() (bool, error) {
@@ -49,7 +46,7 @@ func (p *Package) IsInBinaryCache() (bool, error) {
 	return p.areExpectedOutputsInCacheOnce(useDefaultOutputs)
 }
 
-// FillNarInfoCache checks the remote binary cache for the narinfo of each
+// FillNarInfoCache checks the remote binary caches for the narinfo of each
 // package in the list, and caches the result.
 // Callers of IsInBinaryCache may call this function first as a perf-optimization.
 func FillNarInfoCache(ctx context.Context, packages ...*Package) error {
@@ -151,16 +148,43 @@ func (p *Package) fetchNarInfoStatusOnce(
 	for _, output := range outputs {
 		pathParts := nix.NewStorePathParts(output.Path)
 		hash := pathParts.Hash
-		inCache, err := fetchNarInfoStatusFromHTTP(ctx, binaryCache, hash)
+		cache, err := findInBinaryCaches(ctx, nix.BinaryCaches(), hash)
 		if err != nil {
 			return nil, err
 		}
-		if inCache {
-			outputToCache[output.Name] = binaryCache
+		if cache != "" {
+			outputToCache[output.Name] = cache
 		}
 	}
 
 	return outputToCache, nil
+}
+
+// findInBinaryCaches returns the first of the caches that has the narinfo for
+// hash, or an empty string if none of them do.
+func findInBinaryCaches(ctx context.Context, caches []string, hash string) (string, error) {
+	// Look for a known hit in every cache before making any requests. Misses
+	// aren't stored on disk, so otherwise each command would ask the first
+	// cache again for packages that are known to be in the second one.
+	if len(caches) > 1 {
+		diskCache := narInfoDiskCache()
+		for _, cache := range caches {
+			if inCache, err := diskCache.Get(narInfoCacheKey(cache, hash)); err == nil && inCache {
+				return cache, nil
+			}
+		}
+	}
+
+	for _, cache := range caches {
+		inCache, err := fetchNarInfoStatusFromHTTP(ctx, cache, hash)
+		if err != nil {
+			return "", err
+		}
+		if inCache {
+			return cache, nil
+		}
+	}
+	return "", nil
 }
 
 func (p *Package) outputsForOutputName(output string) ([]lock.Output, error) {
@@ -248,6 +272,13 @@ func narInfoDiskCache() *filecache.Cache[bool] {
 	return filecache.New("devbox/narinfo", filecache.WithCacheDir[bool](xdg.CacheSubpath("")))
 }
 
+// narInfoCacheKey returns the key for hash in the in-memory and on-disk narinfo
+// caches. It includes the binary cache's URI so that a hit in one binary cache is
+// never reported for another.
+func narInfoCacheKey(uri, hash string) string {
+	return fmt.Sprintf("%s/%s", uri, hash)
+}
+
 // narInfoHTTPTimeout bounds each narinfo HEAD request. The binary cache check
 // is only an optimization, so a slow cache shouldn't hold up the command.
 var narInfoHTTPTimeout = 5 * time.Second
@@ -256,7 +287,7 @@ var narInfoHTTPTimeout = 5 * time.Second
 // binary cache at uri. Transport failures (timeouts, DNS errors, connection
 // resets) are treated as a cache miss rather than an error: the caller falls
 // back to letting Nix build or substitute the package itself, so a flaky
-// cache.nixos.org only makes the command slower, not fail.
+// cache only makes the command slower, not fail.
 //
 // Results are cached in memory for the life of the process. Hits are also
 // cached on disk so that later commands don't repeat the request.
@@ -265,9 +296,7 @@ func fetchNarInfoStatusFromHTTP(
 	uri string,
 	hash string,
 ) (bool, error) {
-	// The key includes the cache URI so that a hit in one binary cache is never
-	// reported for another.
-	key := fmt.Sprintf("%s/%s", uri, hash)
+	key := narInfoCacheKey(uri, hash)
 	fetch, _ := narInfoStatusFnCache.LoadOrStore(key, sync.OnceValues(
 		func() (bool, error) {
 			diskCache := narInfoDiskCache()
@@ -301,7 +330,7 @@ func headNarInfo(ctx context.Context, uri, hash string) (bool, error) {
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		slog.Debug("binary cache narinfo check failed, assuming not cached", "url", url, "err", err)
+		slog.Debug("binary cache narinfo check failed, assuming not cached", "url", req.URL.Redacted(), "err", err)
 		return false, nil
 	}
 	defer res.Body.Close()

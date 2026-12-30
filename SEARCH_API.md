@@ -168,7 +168,7 @@ and returns the matched version with per-system Nixpkgs metadata.
 | `systems.*.attr_paths`        | yes      | Attribute paths for the package in that commit. The first entry is used, so it must be non-empty.                            |
 | `systems.*.last_updated`      | yes      | Unix timestamp (seconds) of the package's last change.                                                                       |
 | `systems.*.version`           | yes      | The resolved version for this system.                                                                                        |
-| `systems.*.store_hash`        | no       | Hash part of the output store path (the 32 characters after `/nix/store/`). Used to look up the store path in `cache.nixos.org`. |
+| `systems.*.store_hash`        | no       | Hash part of the output store path (the 32 characters after `/nix/store/`). Used to look up the store path in the binary caches Nix is configured to use (`substituters`). |
 | `systems.*.store_name`        | no       | Store path name. Systems with an empty `store_hash` or `store_name` are skipped when looking up cached store paths.          |
 | `systems.*.system`, `store_version`, `meta_name`, `meta_version`, `summary` | no | Informational. Not read by Devbox.                            |
 

@@ -248,6 +248,76 @@ func TestFetchNarInfoStatusCache(t *testing.T) {
 	})
 }
 
+func TestFindInBinaryCaches(t *testing.T) {
+	find := func(t *testing.T, caches ...string) string {
+		t.Helper()
+		cache, err := findInBinaryCaches(t.Context(), caches, "abc")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return cache
+	}
+
+	t.Run("first hit wins", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		clearNarInfoMemoryCache(t)
+		first, _ := narInfoServer(t, http.StatusOK)
+		second, secondRequests := narInfoServer(t, http.StatusOK)
+
+		if got := find(t, first.URL, second.URL); got != first.URL {
+			t.Errorf("got cache %q, want %q", got, first.URL)
+		}
+		if got := secondRequests.Load(); got != 0 {
+			t.Errorf("got %d requests to second cache, want 0", got)
+		}
+	})
+
+	// A cache that requires credentials must not hide a hit in a later one.
+	for _, status := range []int{http.StatusNotFound, http.StatusUnauthorized} {
+		t.Run("falls through "+http.StatusText(status), func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			clearNarInfoMemoryCache(t)
+			first, _ := narInfoServer(t, status)
+			second, _ := narInfoServer(t, http.StatusOK)
+
+			if got := find(t, first.URL, second.URL); got != second.URL {
+				t.Errorf("got cache %q, want %q", got, second.URL)
+			}
+		})
+	}
+
+	t.Run("miss in all caches", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		clearNarInfoMemoryCache(t)
+		first, _ := narInfoServer(t, http.StatusNotFound)
+		second, _ := narInfoServer(t, http.StatusNotFound)
+
+		if got := find(t, first.URL, second.URL); got != "" {
+			t.Errorf("got cache %q, want a miss", got)
+		}
+	})
+
+	t.Run("disk hit in a later cache makes no requests", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		clearNarInfoMemoryCache(t)
+		first, firstRequests := narInfoServer(t, http.StatusNotFound)
+		second, secondRequests := narInfoServer(t, http.StatusOK)
+
+		for range 2 {
+			if got := find(t, first.URL, second.URL); got != second.URL {
+				t.Errorf("got cache %q, want %q", got, second.URL)
+			}
+			clearNarInfoMemoryCache(t)
+		}
+		if got := firstRequests.Load(); got != 1 {
+			t.Errorf("got %d requests to first cache, want 1", got)
+		}
+		if got := secondRequests.Load(); got != 1 {
+			t.Errorf("got %d requests to second cache, want 1", got)
+		}
+	})
+}
+
 // blockingLocker is a lock.Locker whose Resolve blocks until release is
 // closed, and reports each call on inFlight.
 type blockingLocker struct {

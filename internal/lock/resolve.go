@@ -5,6 +5,7 @@ package lock
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -184,9 +185,7 @@ func buildLockSystemInfos(pkg *searcher.PackageVersion) (map[string]*SystemInfo,
 		sysInfo := _sysInfo // capture range variable
 
 		group.Go(func() error {
-			// We should use devpkg.BinaryCache here, but it'll cause a circular reference
-			// Just hardcoding for now. Maybe we should move that to nix.DefaultBinaryCache?
-			path, err := nix.StorePathFromHashPart(ctx, sysInfo.StoreHash, "https://cache.nixos.org")
+			path, err := storePathFromBinaryCaches(ctx, sysInfo.StoreHash)
 			if err != nil {
 				// Should we report this to sentry to collect data?
 				slog.Error("failed to resolve store path", "system", sysName, "store_hash", sysInfo.StoreHash, "err", err)
@@ -213,6 +212,20 @@ func buildLockSystemInfos(pkg *searcher.PackageVersion) (map[string]*SystemInfo,
 		sysInfos[sysName] = sysInfo
 	}
 	return sysInfos, nil
+}
+
+// storePathFromBinaryCaches returns the full store path for hash from the first
+// binary cache that has it.
+func storePathFromBinaryCaches(ctx context.Context, hash string) (string, error) {
+	var errs []error
+	for _, cache := range nix.BinaryCaches() {
+		path, err := nix.StorePathFromHashPart(ctx, hash, cache)
+		if err == nil {
+			return path, nil
+		}
+		errs = append(errs, err)
+	}
+	return "", stderrors.Join(errs...)
 }
 
 func lockFlake(ctx context.Context, ref flake.Ref, refresh bool) (flake.Ref, error) {
