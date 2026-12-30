@@ -2,6 +2,7 @@ package devbox
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -493,4 +494,29 @@ func TestRemoveFromConfigKeepsLockEntry(t *testing.T) {
 	// A same-name replacement forgets it so the package resolves fresh.
 	devbox.forgetLockEntry("hello@latest")
 	require.NotContains(t, devbox.lockfile.Packages, "hello@latest")
+}
+
+func TestWithoutNixpkgs(t *testing.T) {
+	tests := []struct {
+		name        string
+		pkgs        []string
+		wantRest    []string
+		wantOnlyNix bool
+	}{
+		{"no packages means update all", nil, nil, false},
+		{"empty slice means update all", []string{}, nil, false},
+		{"only nixpkgs", []string{"nixpkgs"}, nil, true},
+		{"duplicate nixpkgs", []string{"nixpkgs", "nixpkgs"}, nil, true},
+		{"nixpkgs and other", []string{"nixpkgs", "hello"}, []string{"hello"}, false},
+		{"other only", []string{"hello", "curl"}, []string{"hello", "curl"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := slices.Clone(tt.pkgs)
+			rest, onlyNix := withoutNixpkgs(tt.pkgs)
+			require.Equal(t, tt.wantOnlyNix, onlyNix)
+			require.ElementsMatch(t, tt.wantRest, rest)
+			require.Equal(t, orig, tt.pkgs)
+		})
+	}
 }
