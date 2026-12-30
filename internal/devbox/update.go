@@ -31,7 +31,7 @@ func withoutNixpkgs(pkgs []string) (rest []string, onlyNixpkgs bool) {
 	if len(pkgs) == 0 {
 		return pkgs, false
 	}
-	rest = slices.DeleteFunc(pkgs, func(pkg string) bool {
+	rest = slices.DeleteFunc(slices.Clone(pkgs), func(pkg string) bool {
 		return pkg == "nixpkgs"
 	})
 	return rest, len(rest) == 0

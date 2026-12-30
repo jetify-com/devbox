@@ -2,6 +2,7 @@ package devbox
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -503,6 +504,7 @@ func TestWithoutNixpkgs(t *testing.T) {
 		wantOnlyNix bool
 	}{
 		{"no packages means update all", nil, nil, false},
+		{"empty slice means update all", []string{}, nil, false},
 		{"only nixpkgs", []string{"nixpkgs"}, nil, true},
 		{"duplicate nixpkgs", []string{"nixpkgs", "nixpkgs"}, nil, true},
 		{"nixpkgs and other", []string{"nixpkgs", "hello"}, []string{"hello"}, false},
@@ -510,9 +512,11 @@ func TestWithoutNixpkgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			orig := slices.Clone(tt.pkgs)
 			rest, onlyNix := withoutNixpkgs(tt.pkgs)
 			require.Equal(t, tt.wantOnlyNix, onlyNix)
 			require.ElementsMatch(t, tt.wantRest, rest)
+			require.Equal(t, orig, tt.pkgs)
 		})
 	}
 }
