@@ -76,7 +76,7 @@ func (d *Devbox) Update(ctx context.Context, opts devopt.UpdateOpts) error {
 		}
 	}
 
-	// With --no-install, skip the post-update "nix path-info" (via
+	// With --no-install, skip the post-update "nix build --dry-run" (via
 	// FixMissingStorePaths). This keeps `devbox update --no-install` usable in
 	// environments where Nix isn't fully set up (e.g. CI/Renovate), where that
 	// call would otherwise fail. Earlier steps in the update flow may still

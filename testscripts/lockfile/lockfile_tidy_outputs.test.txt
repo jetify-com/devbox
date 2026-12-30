@@ -1,0 +1,34 @@
+# Test that filling in missing store paths for a package with selected outputs
+# writes a lockfile that devbox can use on another machine.
+
+exec devbox install --tidy-lockfile
+grep -count=1 '"name": "out"' devbox.lock
+grep -count=1 '"name": "cli"' devbox.lock
+
+# Start over from the lockfile alone.
+rm .devbox
+exec devbox run -- prometheus --version
+exec devbox run -- promtool --version
+
+-- devbox.json --
+{
+  "packages": {
+    "prometheus": {
+      "version": "3.1.0",
+      "outputs": ["out", "cli"]
+    }
+  }
+}
+
+-- devbox.lock --
+{
+  "lockfile_version": "1",
+  "packages": {
+    "prometheus@3.1.0": {
+      "last_modified": "2025-05-28T04:23:31Z",
+      "resolved": "github:NixOS/nixpkgs/3d1f29646e4b57ed468d60f9d286cde23a8d1707#prometheus",
+      "source": "devbox-search",
+      "version": "3.1.0"
+    }
+  }
+}
