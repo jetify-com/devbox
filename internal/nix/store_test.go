@@ -57,6 +57,43 @@ func TestParseStorePathFromInstallableOutput(t *testing.T) {
 	}
 }
 
+func TestParseBuildOutputs(t *testing.T) {
+	const store = "/nix/store/00000000000000000000000000000000-"
+	tests := []struct {
+		name   string
+		output string
+		want   map[string]string
+	}{
+		{
+			name:   "selected outputs",
+			output: `[{"drvPath":"` + store + `prometheus-3.1.0.drv","outputs":{"cli":"` + store + `prometheus-3.1.0-cli","out":"` + store + `prometheus-3.1.0"}}]`,
+			want:   map[string]string{"cli": store + "prometheus-3.1.0-cli", "out": store + "prometheus-3.1.0"},
+		},
+		{
+			// The store path alone looks like an output named "rc1".
+			name:   "version that looks like an output",
+			output: `[{"drvPath":"` + store + `foo-1.0-rc1.drv","outputs":{"out":"` + store + `foo-1.0-rc1"}}]`,
+			want:   map[string]string{"out": store + "foo-1.0-rc1"},
+		},
+		{name: "no results", output: `[]`, want: map[string]string{}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseBuildOutputs([]byte(test.output))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(got, test.want) {
+				t.Errorf("parseBuildOutputs() = %v, want %v", got, test.want)
+			}
+		})
+	}
+
+	if _, err := parseBuildOutputs([]byte("not json")); err == nil {
+		t.Error("parseBuildOutputs() with invalid JSON succeeded, want an error")
+	}
+}
+
 func TestParsePrefetchStorePath(t *testing.T) {
 	out := `{"hash":"sha256-abc=","locked":{"owner":"NixOS","repo":"nixpkgs","type":"github"},"original":{"type":"github"},"storePath":"/nix/store/abc-source"}`
 	got, err := parsePrefetchStorePath([]byte(out))

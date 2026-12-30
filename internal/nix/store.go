@@ -63,6 +63,51 @@ func StorePathsFromInstallables(ctx context.Context, installables []string, allo
 	return maps.Keys(paths), nil
 }
 
+// OutputPathsFromInstallable returns the store path of each output that
+// installable selects, keyed by output name. It doesn't build or download
+// anything.
+func OutputPathsFromInstallable(ctx context.Context, installable string, allowInsecure bool) (map[string]string, error) {
+	defer debug.FunctionTimer().End()
+
+	// --impure for NIXPKGS_ALLOW_UNFREE
+	cmd := Command("build", "--dry-run", "--json", "--impure", FixInstallableArg(installable))
+	cmd.Env = allowUnfreeEnv(os.Environ())
+
+	if allowInsecure {
+		slog.Debug("Setting Allow-insecure env-var\n")
+		cmd.Env = allowInsecureEnv(cmd.Env)
+	}
+
+	resultBytes, err := cmd.Output(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	outputs, err := parseBuildOutputs(resultBytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse build outputs for %s: %w", installable, err)
+	}
+	return outputs, nil
+}
+
+// parseBuildOutputs parses the output of `nix build --json` into a map of
+// output names to store paths.
+func parseBuildOutputs(output []byte) (map[string]string, error) {
+	var results []struct {
+		Outputs map[string]string `json:"outputs"`
+	}
+	if err := json.Unmarshal(output, &results); err != nil {
+		return nil, err
+	}
+	paths := map[string]string{}
+	for _, result := range results {
+		for name, path := range result.Outputs {
+			paths[name] = path
+		}
+	}
+	return paths, nil
+}
+
 // StorePathsAreInStore a map of store paths to whether they are in the store.
 func StorePathsAreInStore(ctx context.Context, storePaths []string) (map[string]bool, error) {
 	defer debug.FunctionTimer().End()

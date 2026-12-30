@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/trace"
@@ -835,19 +836,19 @@ func (d *Devbox) FixMissingStorePaths(ctx context.Context) error {
 		}
 
 		outputs := []lock.Output{}
-		for _, installable := range installables {
-			storePaths, err := nix.StorePathsFromInstallable(ctx, installable, pkg.HasAllowInsecure())
+		// Installables has the same installable once per selected output.
+		for _, installable := range lo.Uniq(installables) {
+			storePaths, err := nix.OutputPathsFromInstallable(ctx, installable, pkg.HasAllowInsecure())
 			if err != nil {
 				return err
 			}
 			if len(storePaths) == 0 {
 				return fmt.Errorf("no store paths found for package %s", pkg.Raw)
 			}
-			for _, storePath := range storePaths {
-				parts := nix.NewStorePathParts(storePath)
+			for _, name := range slices.Sorted(maps.Keys(storePaths)) {
 				outputs = append(outputs, lock.Output{
-					Path: storePath,
-					Name: parts.Output,
+					Path: storePaths[name],
+					Name: name,
 					// Ugh, not sure this is true, but it's more true than not.
 					Default: true,
 				})
