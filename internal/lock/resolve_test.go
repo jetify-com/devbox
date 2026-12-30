@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"go.jetify.com/devbox/internal/envir"
@@ -55,5 +56,16 @@ func TestFetchResolvedPackagePinnedGitHubFlake(t *testing.T) {
 		if got.LastModified != "" {
 			t.Errorf("refresh=%v: got LastModified %q, want empty", refresh, got.LastModified)
 		}
+	}
+}
+
+func TestCachesWithoutCredentials(t *testing.T) {
+	got := cachesWithoutCredentials([]string{
+		"https://user:secret@private.example.com",
+		"https://token@private.example.com",
+		"https://cache.nixos.org",
+	})
+	if want := []string{"https://cache.nixos.org"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

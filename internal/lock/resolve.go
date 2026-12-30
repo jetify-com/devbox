@@ -8,6 +8,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"sync"
 	"time"
 
@@ -215,17 +216,29 @@ func buildLockSystemInfos(pkg *searcher.PackageVersion) (map[string]*SystemInfo,
 }
 
 // storePathFromBinaryCaches returns the full store path for hash from the first
-// binary cache that has it.
+// binary cache that has it. Caches with credentials in their URL are skipped
+// because the URL is passed as a command argument, which would expose the
+// credentials in logs, error messages and the process list.
 func storePathFromBinaryCaches(ctx context.Context, hash string) (string, error) {
 	var errs []error
-	for _, cache := range nix.BinaryCaches() {
+	for _, cache := range cachesWithoutCredentials(nix.BinaryCaches()) {
 		path, err := nix.StorePathFromHashPart(ctx, hash, cache)
 		if err == nil {
 			return path, nil
 		}
 		errs = append(errs, err)
 	}
+	if len(errs) == 0 {
+		return "", stderrors.New("no binary caches to query")
+	}
 	return "", stderrors.Join(errs...)
+}
+
+func cachesWithoutCredentials(caches []string) []string {
+	return lo.Filter(caches, func(cache string, _ int) bool {
+		u, err := url.Parse(cache)
+		return err == nil && u.User == nil
+	})
 }
 
 func lockFlake(ctx context.Context, ref flake.Ref, refresh bool) (flake.Ref, error) {

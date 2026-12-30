@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -274,8 +275,12 @@ func narInfoDiskCache() *filecache.Cache[bool] {
 
 // narInfoCacheKey returns the key for hash in the in-memory and on-disk narinfo
 // caches. It includes the binary cache's URI so that a hit in one binary cache is
-// never reported for another.
+// never reported for another. Any password in the URI is masked because the key
+// is logged and used for file names.
 func narInfoCacheKey(uri, hash string) string {
+	if u, err := url.Parse(uri); err == nil && u.User != nil {
+		uri = u.Redacted()
+	}
 	return fmt.Sprintf("%s/%s", uri, hash)
 }
 

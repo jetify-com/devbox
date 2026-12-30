@@ -248,6 +248,13 @@ func TestFetchNarInfoStatusCache(t *testing.T) {
 	})
 }
 
+func TestNarInfoCacheKeyMasksPassword(t *testing.T) {
+	got := narInfoCacheKey("https://user:secret@cache.example.com/nix", "abc")
+	if want := "https://user:xxxxx@cache.example.com/nix/abc"; got != want {
+		t.Errorf("got key %q, want %q", got, want)
+	}
+}
+
 func TestFindInBinaryCaches(t *testing.T) {
 	find := func(t *testing.T, caches ...string) string {
 		t.Helper()
