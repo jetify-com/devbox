@@ -479,7 +479,11 @@ func (p *Package) Hash() string {
 // may have to normalize a Package's attribute path, which may require a network
 // call.
 func (p *Package) Equals(other *Package) bool {
-	if p.Raw == other.Raw || p.installable == other.installable {
+	if p.Raw == other.Raw {
+		return true
+	}
+	// A devbox package's installable is unset until it is resolved.
+	if p.installable != (flake.Installable{}) && p.installable == other.installable {
 		return true
 	}
 
