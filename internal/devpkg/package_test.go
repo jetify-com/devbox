@@ -277,3 +277,24 @@ func TestFlakeOutputNames(t *testing.T) {
 		})
 	}
 }
+
+// revLockfile resolves each package to its own nixpkgs revision, so Equals can
+// tell packages apart without looking up their attribute paths.
+type revLockfile struct {
+	lockfile
+}
+
+func (l *revLockfile) Resolve(pkg string) (*lock.Package, error) {
+	ref := l.Stdenv()
+	ref.Rev = fmt.Sprintf("%x", pkg)
+	return &lock.Package{Resolved: flake.Installable{Ref: ref, AttrPath: "pkg"}.String()}, nil
+}
+
+func TestEqualsUnresolved(t *testing.T) {
+	locker := &revLockfile{}
+	a := PackageFromStringWithDefaults("go@1.20", locker)
+	b := PackageFromStringWithDefaults("python@3.11", locker)
+	if a.Equals(b) {
+		t.Errorf("%q.Equals(%q) = true, want false", a.Raw, b.Raw)
+	}
+}
