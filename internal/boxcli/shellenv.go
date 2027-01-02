@@ -5,8 +5,6 @@ package boxcli
 
 import (
 	"fmt"
-	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"go.jetify.com/devbox/internal/devbox"
@@ -47,7 +45,7 @@ func shellEnvCmd(defaults shellenvFlagDefaults) *cobra.Command {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), s)
-			if flags.format != "nushell" && !strings.HasSuffix(os.Getenv("SHELL"), "fish") {
+			if flags.format != "nushell" && !devbox.IsCalledFromFish() {
 				fmt.Fprintln(cmd.OutOrStdout(), "hash -r")
 			}
 			return nil

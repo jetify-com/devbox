@@ -331,7 +331,7 @@ func (s *DevboxShell) writeDevboxShellrc() (path string, err error) {
 		ShellName:          string(s.name),
 		ShellAliases:       s.aliasLines(),
 		RefreshAliasName:   s.devbox.refreshAliasName(),
-		RefreshCmd:         s.devbox.refreshCmd(),
+		RefreshCmd:         s.devbox.refreshCmd(isFishShell()),
 		RefreshAliasEnvVar: s.devbox.refreshAliasEnvVar(),
 	})
 	if err != nil {
@@ -467,4 +467,13 @@ func filterPathList(pathList string, keep func(string) bool) string {
 func isFishShell() bool {
 	return filepath.Base(os.Getenv("SHELL")) == "fish" ||
 		os.Getenv("FISH_VERSION") != ""
+}
+
+// IsCalledFromFish reports whether fish is going to read the output of this
+// command. SHELL isn't enough to tell, because it's usually the login shell, and
+// terminals can start fish without changing it.
+//
+// Don't use this for `devbox shell`, which starts the shell in SHELL.
+func IsCalledFromFish() bool {
+	return isFishShell() || parentProcessName() == "fish"
 }

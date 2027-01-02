@@ -11,7 +11,7 @@ func (d *Devbox) IsDirenvActive() bool {
 }
 
 func (d *Devbox) isRefreshAliasSet() bool {
-	return os.Getenv(d.refreshAliasEnvVar()) == d.refreshCmd()
+	return os.Getenv(d.refreshAliasEnvVar()) == d.refreshCmd(IsCalledFromFish())
 }
 
 func (d *Devbox) refreshAliasEnvVar() string {
@@ -29,7 +29,7 @@ func (d *Devbox) isGlobal() bool {
 func (d *Devbox) RefreshAliasOrCommand() string {
 	if !d.isRefreshAliasSet() {
 		// even if alias is not set, it might still be set by the end of this process
-		return fmt.Sprintf("`%s` or `%s`", d.refreshAliasName(), d.refreshCmd())
+		return fmt.Sprintf("`%s` or `%s`", d.refreshAliasName(), d.refreshCmd(IsCalledFromFish()))
 	}
 	return d.refreshAliasName()
 }
@@ -41,19 +41,20 @@ func (d *Devbox) refreshAliasName() string {
 	return "refresh"
 }
 
-func (d *Devbox) refreshCmd() string {
+func (d *Devbox) refreshCmd(isFish bool) string {
 	devboxCmd := fmt.Sprintf("shellenv --preserve-path-stack -c %q", d.projectDir)
 	if d.isGlobal() {
 		devboxCmd = "global shellenv --preserve-path-stack -r"
 	}
-	if isFishShell() {
+	if isFish {
 		return fmt.Sprintf(`eval (devbox %s  | string collect)`, devboxCmd)
 	}
 	return fmt.Sprintf(`eval "$(devbox %s)" && hash -r`, devboxCmd)
 }
 
 func (d *Devbox) refreshAlias() string {
-	if isFishShell() {
+	isFish := IsCalledFromFish()
+	if isFish {
 		return fmt.Sprintf(
 			`if not type %[1]s >/dev/null 2>&1
 	export %[2]s='%[3]s'
@@ -61,7 +62,7 @@ func (d *Devbox) refreshAlias() string {
 end`,
 			d.refreshAliasName(),
 			d.refreshAliasEnvVar(),
-			d.refreshCmd(),
+			d.refreshCmd(isFish),
 		)
 	}
 	return fmt.Sprintf(
@@ -71,7 +72,7 @@ end`,
 fi`,
 		d.refreshAliasName(),
 		d.refreshAliasEnvVar(),
-		d.refreshCmd(),
+		d.refreshCmd(isFish),
 	)
 }
 
